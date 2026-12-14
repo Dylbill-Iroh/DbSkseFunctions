@@ -1,16 +1,10 @@
 #pragma once
+#include "RE/T/TESPerkEntryRunEvent.h"
 
 //some events in the commonlibSSE-NG library have missing definitions. I've put a few here thanks to skymp
 //https://github.com/skyrim-multiplayer/skymp/blob/e4d1de332c788cc512ab26d56740035eee676df6/skyrim-platform/src/platform_se/skyrim_platform/game/Events.h#L4
 
 namespace RE {
-    struct TESPerkEntryRunEvent {
-        RE::NiPointer<RE::TESObjectREFR> target;
-        RE::NiPointer<RE::TESObjectREFR> owner;
-        RE::FormID perkId;
-        uint32_t flag;
-    };
-
     struct TESTriggerEvent
     {
         RE::NiPointer<RE::TESObjectREFR> target;

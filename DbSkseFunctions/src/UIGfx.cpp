@@ -1,17 +1,43 @@
 #include "UIGfx.h"
 #include "GeneralFunctions.h"
+#include "RE/B/BSCoreTypes.h"
 #include "RE/B/BookMenu.h"
+#include "RE/F/FunctionArguments.h"
 #include "RE/G/GFxValue.h"
+#include "RE/G/GMatrix2D.h"
+#include "RE/G/GRenderer.h"
 #include "RE/T/TypeTraits.h"
 #include "SKSE/Logger.h"
 #include "SharedVariables.h"
 #include <algorithm>
+#include <mutex>
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 #include <winbase.h>
+#include <zlib.h>
 
 namespace gfx {
+	bool IsMenuOpen(std::string menuName){
+		if (menuName.empty()){
+			return false;
+		}
+		
+		auto* ui = RE::UI::GetSingleton();
+		if (!ui){
+			return false;
+		}
+		
+		if (gfuncs::ToLowerCase(menuName) == "book"){
+			return ui->IsMenuOpen(RE::BookMenu::MENU_NAME);
+		}
+		
+		return ui->IsMenuOpen(menuName);
+	}
+	
     std::string GetGFxTypeString(int type) {
         switch (type) {
             case 0: { return "Undefined"; }
@@ -487,6 +513,22 @@ namespace gfx {
         return "";
     }
 	
+	//return a string if the target was found or the menuName menu is open. 
+	//For the OnUITargetChanged Event to determine whether to keep polling or not.
+	std::optional<std::string> GetUiTargetValueAsStringCpp(std::string menuName, std::string target) {
+		std::string sReturn;
+        auto gfxp = GetUITargetGfx(menuName, target);
+        if (gfxp.second == true) {
+			return GetGfxValueAsString(gfxp.first);
+		}
+		
+		if (IsMenuOpen(menuName)){
+			return "";
+		}
+		
+		return std::nullopt;
+	}
+	
 	std::string StringArrayToActionScriptArrayArg(RE::StaticFunctionTag*, std::vector<std::string> arr){
 		return "a:[" + gfuncs::JoinStrings(arr, "||") + "]:a";
 	}
@@ -801,6 +843,52 @@ namespace gfx {
 		});
 
 		return true;
+	}
+	
+	std::string InvokeUiTargetFunctionWithReturn(RE::StaticFunctionTag*, std::string menuName, std::string target, std::vector<std::string> args)
+	{
+		logger::trace("menuName[{}] target[{}] args[{}]", menuName, target, args);
+		
+		auto mv = GetMenuMovie(menuName);
+		if (!mv) {
+			logger::warn("menu [{}] is not open", menuName);
+			return "";
+		}
+
+		RE::GFxValue fn;
+		if (!mv->GetVariable(&fn, target.c_str()) || fn.IsUndefined() || fn.IsNull()) {
+			logger::warn("menu [{}] target [{}] not found", menuName, target);
+			return "";
+		}
+
+		//validate args now so Papyrus gets false for a bad number
+		for (auto& a : args) {
+			RE::GFxValue gfx;
+			if (!ParseUiArg(a, gfx, mv, false)) { //only validate
+				return "";
+			}
+		}
+
+		auto* tasks = SKSE::GetTaskInterface();
+		if (!tasks) {
+			return "";
+		}
+
+		std::vector<RE::GFxValue> gfxArgs(args.size());
+		for (std::size_t i = 0; i < args.size(); i++) {
+			ParseUiArg(args[i], gfxArgs[i], mv, true);   //strings point into args, which lives until the task ends
+		}
+
+		RE::GFxValue result;
+		if (!mv->Invoke(target.c_str(), &result, gfxArgs.data(), static_cast<std::uint32_t>(gfxArgs.size()))) {
+			logger::warn("Invoke [{}] on menu [{}] failed", target, menuName);
+			return "";
+		}
+		
+		logger::trace("Invoked [{}] on menu [{}], result type[{}] value[{}]",
+			target, menuName, GetGFxTypeString(static_cast<int>(result.GetType())), GetGfxValueAsString(result));
+		
+		return GetGfxValueAsString(result);
 	}
 	
     std::vector<std::string> GetUiTargetMembers(RE::StaticFunctionTag*, std::string menuName, std::string target) {
@@ -1168,7 +1256,743 @@ namespace gfx {
 		return true;
 	}
 	
-    bool BindPapyrusFunctions(RE::BSScript::IVirtualMachine* vm) { 
+	// Returns [left, top, right, bottom] in the menu's _root coordinates.
+	// target empty: the visible area of the menuName menu.
+	// Empty array if the menu isn't open, or the target isn't found or has nothing drawn in it.
+	std::vector<float> GetUITargetVisibleRect(RE::StaticFunctionTag*, std::string menuName, std::string target) {
+		std::vector<float> result;
+		auto* ui = RE::UI::GetSingleton();
+		if (!ui) {
+			return result;
+		}
+		auto menu = ui->GetMenu(menuName); 
+		if (!menu || !menu->uiMovie) {
+			return result;
+		}
+
+		if (target.empty()) {
+			RE::GRectF rect = menu->uiMovie->GetVisibleFrameRect();
+			result = { rect.left, rect.top, rect.right, rect.bottom };
+			return result;
+		}
+
+		RE::GFxValue clip;
+		if (!menu->uiMovie->GetVariable(&clip, target.c_str())) {
+			
+			logger::warn("GetMenuVisibleRect: target {} not found in menu {}", target, menuName);
+			return result;
+		}
+
+		if (!clip.IsDisplayObject()){
+			logger::warn("GetMenuVisibleRect: target {} not a display object in menu {}", target, menuName);
+		}
+		
+		RE::GFxValue root;
+		if (!menu->uiMovie->GetVariable(&root, "_root")) {
+			return result;
+		}
+
+		// clip.getBounds(_root) returns { xMin, xMax, yMin, yMax } in _root coordinates
+		RE::GFxValue bounds;
+		if (!clip.Invoke("getBounds", &bounds, &root, 1) || !bounds.IsObject()) {
+			return result;
+		}
+
+		RE::GFxValue xMin, yMin, xMax, yMax;
+		if (!bounds.GetMember("xMin", &xMin) || !bounds.GetMember("yMin", &yMin) ||
+			!bounds.GetMember("xMax", &xMax) || !bounds.GetMember("yMax", &yMax)) {
+			
+			return result;
+		}
+
+		if (!xMin.IsNumber() || !yMin.IsNumber() || !xMax.IsNumber() || !yMax.IsNumber()){
+			return result;
+		}
+		
+		// a clip with nothing drawn in it returns xMin > xMax (6710886.4 / -6710886.4)
+		if (xMin.GetNumber() > xMax.GetNumber() || yMin.GetNumber() > yMax.GetNumber()) {
+			return result;
+		}
+
+		result = {
+			static_cast<float>(xMin.GetNumber()), static_cast<float>(yMin.GetNumber()),
+			static_cast<float>(xMax.GetNumber()), static_cast<float>(yMax.GetNumber())
+		};
+		return result;
+	}
+
+	// Screen resolution from SkyrimPrefs.ini [Display], in case you want it for something else. [width, height] 
+	std::vector<std::int32_t> GetScreenResolution(RE::StaticFunctionTag*) {
+		std::vector<std::int32_t> result{ 0, 0 };
+		auto* prefs = RE::INIPrefSettingCollection::GetSingleton();
+		if (prefs) {
+			if (auto* w = prefs->GetSetting("iSize W:Display")) result[0] = w->GetInteger();
+			if (auto* h = prefs->GetSetting("iSize H:Display")) result[1] = h->GetInteger();
+		}
+		return result;
+	}
+	
+//  ===================================================================================================================
+	// lists the icon paths a .swf offers, in the format the EVM icon tags / SetOptionIcons use:
+	//   "path|Symbol|frame"   an exported symbol at a frame number
+	//   "path|Symbol|label"   an exported symbol at a frame label
+	//   "path|Symbol"         an exported symbol with one frame
+	//   "path||label"         the .swf's own timeline at a frame label
+	//
+	// Reads the file itself (loose or from a BSA): the ExportAssets tags give the exported names, DefineSprite tags give
+	// each symbol's frame count and frame labels. Handles FWS / GFX (uncompressed) and CWS / CFX (zlib). ZWS (LZMA) isn't supported.
+	//
+	// Needs zlib.
+
+	namespace uiImagePaths {
+
+		// bounds checked little endian reader. Any read past the end sets failed and returns 0 / "".
+		struct Reader {
+			const std::uint8_t* data;
+			std::size_t size;
+			std::size_t pos = 0;
+			bool failed = false;
+
+			bool Has(std::size_t n) {
+				if (failed || pos + n > size) {
+					failed = true;
+					return false;
+				}
+				return true;
+			}
+
+			std::uint8_t U8() {
+				if (!Has(1)) {
+					return 0;
+				}
+				return data[pos++];
+			}
+
+			std::uint16_t U16() {
+				if (!Has(2)) {
+					return 0;
+				}
+				std::uint16_t v = static_cast<std::uint16_t>(data[pos] | (data[pos + 1] << 8));
+				pos += 2;
+				return v;
+			}
+
+			std::uint32_t U32() {
+				if (!Has(4)) {
+					return 0;
+				}
+				std::uint32_t v = static_cast<std::uint32_t>(data[pos]) | (static_cast<std::uint32_t>(data[pos + 1]) << 8) |
+								(static_cast<std::uint32_t>(data[pos + 2]) << 16) | (static_cast<std::uint32_t>(data[pos + 3]) << 24);
+				pos += 4;
+				return v;
+			}
+
+			// null terminated
+			std::string String(std::size_t end) {
+				std::string s;
+				while (pos < end && pos < size && data[pos] != 0) {
+					s += static_cast<char>(data[pos++]);
+				}
+				if (pos < end && pos < size) {
+					pos++;  // the 0
+				} else {
+					failed = true;
+				}
+				return s;
+			}
+
+			void Skip(std::size_t n) {
+				if (Has(n)) {
+					pos += n;
+				}
+			}
+		};
+
+		struct TagHeader {
+			std::uint16_t code = 0;
+			std::uint32_t length = 0;
+			std::size_t start = 0;  // where the tag's data starts
+		};
+
+		TagHeader ReadTagHeader(Reader& r) {
+			TagHeader t;
+			std::uint16_t codeAndLength = r.U16();
+			t.code = codeAndLength >> 6;
+			t.length = codeAndLength & 0x3F;
+			if (t.length == 0x3F) {
+				t.length = r.U32();  // long tag
+			}
+			t.start = r.pos;
+			return t;
+		}
+
+		constexpr std::uint16_t kEnd = 0;
+		constexpr std::uint16_t kShowFrame = 1;
+		constexpr std::uint16_t kDefineSprite = 39;
+		constexpr std::uint16_t kFrameLabel = 43;
+		constexpr std::uint16_t kExportAssets = 56;
+
+		struct Sprite {
+			std::uint16_t frameCount = 0;
+			std::vector<std::string> labels;
+		};
+
+		// reads the tags from r.pos to end. Labels found are added to labels, sprites to sprites, exports to exports.
+		void ReadTags(Reader& r, std::size_t end, std::vector<std::string>& labels,
+					std::unordered_map<std::uint16_t, Sprite>* sprites,
+					std::vector<std::pair<std::uint16_t, std::string>>* exports) {
+			while (!r.failed && r.pos < end) {
+				TagHeader t = ReadTagHeader(r);
+				if (r.failed) {
+					return;
+				}
+				std::size_t tagEnd = t.start + t.length;
+				if (tagEnd > end) {
+					r.failed = true;
+					return;
+				}
+
+				switch (t.code) {
+					case kEnd:
+						r.pos = tagEnd;
+						return;
+
+					case kFrameLabel: {
+						std::string label = r.String(tagEnd);
+						if (!label.empty() && std::find(labels.begin(), labels.end(), label) == labels.end()) {
+							labels.push_back(label);
+						}
+						break;
+					}
+
+					case kDefineSprite:
+						if (sprites) {
+							std::uint16_t id = r.U16();
+							Sprite sprite;
+							sprite.frameCount = r.U16();
+							ReadTags(r, tagEnd, sprite.labels, nullptr, nullptr);  // a sprite's own timeline
+							r.failed = false;  // a broken sprite shouldn't stop the rest of the file
+							(*sprites)[id] = std::move(sprite);
+						}
+						break;
+
+					case kExportAssets:
+						if (exports) {
+							std::uint16_t count = r.U16();
+							for (std::uint16_t i = 0; i < count && !r.failed; i++) {
+								std::uint16_t id = r.U16();
+								std::string name = r.String(tagEnd);
+								if (!r.failed && !name.empty()) {
+									exports->emplace_back(id, name);
+								}
+							}
+						}
+						break;
+				}
+
+				r.failed = false;
+				r.pos = tagEnd;  // always continue after the tag, whatever was read
+			}
+		}
+
+		// "skyui/mapmarkerart.swf" -> "Interface\skyui\mapmarkerart.swf", "../MapMarkers/x.swf" -> "MapMarkers\x.swf"
+		std::string ToDataPath(std::string path) {
+			std::replace(path.begin(), path.end(), '\\', '/');
+			while (!path.empty() && path.front() == '/') {
+				path.erase(0, 1);
+			}
+			if (path.rfind("../", 0) == 0) {
+				path.erase(0, 3);  // Data/Interface/../x = Data/x
+			} else {
+				path = "Interface/" + path;
+			}
+			std::replace(path.begin(), path.end(), '/', '\\');
+			return path;
+		}
+
+		bool ReadFile(const std::string& dataPath, std::vector<std::uint8_t>& bytes) {
+			RE::BSResourceNiBinaryStream stream(dataPath);
+			if (!stream.good()) {
+				return false;
+			}
+			
+			RE::BSResource::Stream* source = stream.stream.get();
+
+			std::uint64_t sought = 0;
+			source->DoSeek(0, RE::BSResource::SeekMode::kSet, sought);  // from the start
+
+			std::uint8_t buffer[64 * 1024];
+			while (true) {
+				std::uint64_t read = 0;
+				auto error = source->DoRead(buffer, sizeof(buffer), read);
+				if (error != RE::BSResource::ErrorCode::kNone || read == 0) {
+					break;
+				}
+				bytes.insert(bytes.end(), buffer, buffer + read);
+				if (read < sizeof(buffer)) {
+					break;
+				}
+			}
+			
+			return !bytes.empty();
+		}
+	}
+
+	std::vector<std::string> GetUiSwfImagePaths(RE::StaticFunctionTag*, std::string swfPath, bool includeFrames, bool includeLabels) {
+		using namespace uiImagePaths;
+		std::vector<std::string> v;
+
+		std::string dataPath = ToDataPath(swfPath);
+		std::vector<std::uint8_t> file;
+		if (!ReadFile(dataPath, file)) {
+			logger::warn("couldn't load file: [{}] ({})", swfPath, dataPath);
+			return v;
+		}
+
+		if (file.size() < 8) {
+			logger::warn("not a .swf: [{}]", swfPath);
+			return v;
+		}
+
+		// header: signature (3), version (1), uncompressed length incl. this header (4)
+		char sig0 = static_cast<char>(file[0]);
+		bool knownSig = (file[1] == 'W' && file[2] == 'S' && (sig0 == 'F' || sig0 == 'C' || sig0 == 'Z')) ||
+						(file[1] == 'F' && file[2] == 'X' && (sig0 == 'G' || sig0 == 'C'));
+		if (!knownSig) {
+			logger::warn("not a .swf / .gfx: [{}]", swfPath);
+			return v;
+		}
+		if (sig0 == 'Z') {
+			logger::warn("LZMA compressed .swf isn't supported: [{}]", swfPath);
+			return v;
+		}
+
+		std::uint32_t fullLength = file[4] | (file[5] << 8) | (file[6] << 16) | (static_cast<std::uint32_t>(file[7]) << 24);
+
+		std::vector<std::uint8_t> body;  // everything after the 8 byte header
+		if (sig0 == 'C') {
+			if (fullLength < 8 || fullLength > 512u * 1024 * 1024) {
+				logger::warn("bad length in [{}]", swfPath);
+				return v;
+			}
+			uLongf bodyLength = fullLength - 8;
+			body.resize(bodyLength);
+			int result = uncompress(body.data(), &bodyLength, file.data() + 8, static_cast<uLong>(file.size() - 8));
+			if (result != Z_OK && result != Z_BUF_ERROR) {  // Z_BUF_ERROR: some tools write a wrong length, keep what was read
+				logger::warn("couldn't decompress [{}] (zlib {})", swfPath, result);
+				return v;
+			}
+			body.resize(bodyLength);
+		} else {
+			body.assign(file.begin() + 8, file.end());
+		}
+		file.clear();
+
+		Reader r{ body.data(), body.size() };
+
+		// frame size RECT: 5 bits for the field size, then 4 fields of that size
+		std::uint8_t nBits = r.U8() >> 3;
+		std::size_t rectBits = 5 + 4 * static_cast<std::size_t>(nBits);
+		r.pos = (rectBits + 7) / 8;
+		r.U16();                                  // frame rate
+		std::uint16_t rootFrameCount = r.U16();   // the .swf's own timeline
+		if (r.failed) {
+			logger::warn("bad header in [{}]", swfPath);
+			return v;
+		}
+
+		std::vector<std::string> rootLabels;
+		std::unordered_map<std::uint16_t, Sprite> sprites;
+		std::vector<std::pair<std::uint16_t, std::string>> exports;
+		ReadTags(r, body.size(), rootLabels, &sprites, &exports);
+
+		// exported symbols (only sprites: those can be attached and given a frame)
+		for (auto& [id, name] : exports) {
+			if (name.rfind("__Packages.", 0) == 0) {
+				continue;  // compiled AS2 classes, not art
+			}
+			
+			auto it = sprites.find(id);
+			if (it == sprites.end()) {
+				continue;  // a bitmap, sound, font... not something attachMovie gives a clip for
+			}
+			const Sprite& sprite = it->second;
+			std::string base = swfPath + "|" + name;
+
+			bool addedFrames = false;
+			if (includeFrames && sprite.frameCount > 1) {
+				for (std::uint16_t f = 1; f <= sprite.frameCount; f++) {
+					v.push_back(base + "|" + std::to_string(f));
+				}
+				addedFrames = true;
+			}
+
+			bool addedLabels = false;
+			if (includeLabels) {
+				for (auto& label : sprite.labels) {
+					v.push_back(base + "|" + label);
+					addedLabels = true;
+				}
+			}
+
+			if (!addedFrames && !addedLabels) {
+				v.push_back(base);  // one frame, or frames / labels not wanted: the symbol as it is
+			}
+		}
+
+		// the .swf's own timeline
+		if (includeLabels) {
+			for (auto& label : rootLabels) {
+				v.push_back(swfPath + "||" + label);
+			}
+		}
+		if (includeFrames && rootFrameCount > 1 && exports.empty()) {
+			for (std::uint16_t f = 1; f <= rootFrameCount; f++) {
+				v.push_back(swfPath + "||" + std::to_string(f));
+			}
+		}
+		if (v.empty()) {
+			v.push_back(swfPath);  // nothing exported: the .swf as it is
+		}
+
+		logger::info("[{}] {} exports, {} paths", swfPath, exports.size(), v.size());
+		return v;
+	}
+
+
+//UiTargetChanged events ===================================================================================================================
+	
+	//forward declaration
+	void RemoveUiTargetEvent(std::string menuName, std::string target);
+	
+	std::mutex uiTargetChangedMutex;
+	
+	struct UITargetChangedUpdateLoop {
+		std::atomic<bool> running{ false };
+		
+		UITargetChangedUpdateLoop(std::string sMenuName, std::string sTarget, std::string startValue, RE::VMHandle handle){
+			std::lock_guard lock(registeredHandlesMutex);
+			menuName = sMenuName;
+			target = sTarget;
+			currentValue = startValue;
+			registeredHandles.insert(handle);
+			StartPolling();
+		}
+		
+		bool AddHandle(RE::VMHandle handle){
+			std::lock_guard lock(registeredHandlesMutex);
+			if (registeredHandles.find(handle) == registeredHandles.end()){
+				registeredHandles.insert(handle);
+				StartPolling(); //only starts if not already polling.
+				return true;
+			}
+			
+			return false;
+		}
+		
+		bool RemoveHandle(RE::VMHandle handle){
+			std::lock_guard lock(registeredHandlesMutex);
+			auto it = registeredHandles.find(handle);
+			if (it != registeredHandles.end()){
+				registeredHandles.erase(it);
+				return true;
+			}
+			
+			return false;
+		}
+		
+		bool HasHandle(RE::VMHandle handle){
+			std::lock_guard lock(registeredHandlesMutex);
+			return (registeredHandles.find(handle) != registeredHandles.end());
+		}
+		
+	private:
+	
+		struct TaskGuard {
+			std::atomic<int>& numOfTasksRef;
+			
+			TaskGuard(std::atomic<int>& tasks) : numOfTasksRef(tasks) {}
+			
+			~TaskGuard() { 
+				numOfTasksRef--;
+				// logger::debug("frame update"); 
+			}
+		};
+		
+		void PollingStateTask() { // main thread -- RE:: is safe here 
+			TaskGuard guard(numOfTasks); // decrements on any exit path, including an exception
+			std::lock_guard lock(registeredHandlesMutex); //use here?
+			
+			if (registeredHandles.empty()){
+				running.exchange(false); //no handles, stop polling
+				return;
+			}
+			
+			auto uiTargetValue = GetUiTargetValueAsStringCpp(menuName, target);
+			if (!uiTargetValue){
+				running.exchange(false); //target not found and menuName menu no longer open, stop polling.
+				return;
+			}
+			
+			std::string value = uiTargetValue.value();
+			
+			if (value != currentValue){
+				currentValue = value;
+				auto* args = RE::MakeFunctionArguments((std::string)menuName, (std::string)target, (std::string)value);
+				gfuncs::SendEvents(registeredHandles, sEvent, args);
+			}
+		} 
+
+		void StartPolling() {
+			if (running.exchange(true)) { //only start polling if not already polling
+				return; 
+			}
+			
+			std::thread([&] {
+				//iFrameUpdateInterval was used as frames to update in previous hook version, set from the ini file
+				//convert to approx fps in milliseconds
+				int millisecondsFps = 1000 / 60; 
+				int tick = sv::iFrameUpdateInterval * millisecondsFps;
+				logger::trace("starting OnUITargetChanged polling at [{}] milliseconds. menuName[{}], target[{}]", tick, menuName, target);
+				
+				while (running.load(std::memory_order_acquire)) {
+					if (numOfTasks == 0){
+						if (auto* task = SKSE::GetTaskInterface()) {
+							numOfTasks++;
+							task->AddUITask([&] { PollingStateTask(); });
+						}
+					}
+					
+					std::this_thread::sleep_for(std::chrono::milliseconds(tick));
+				}
+				
+				// stops polling if menuName / target is no longer found, or handles is empty. 
+				// Remove this struct from uiTargetChangedEvents and let go out of scope. 
+				RemoveUiTargetEvent(menuName, target);
+			}).detach();
+		}
+		
+		std::atomic<int> numOfTasks = 0;
+		std::unordered_set<RE::VMHandle> registeredHandles;
+		std::mutex registeredHandlesMutex;
+		std::string menuName = "";
+		std::string target = "";
+		std::string currentValue = "";
+		RE::BSFixedString sEvent = "OnUITargetChanged";
+	};
+	
+	std::map<std::pair<std::string, std::string>, std::shared_ptr<UITargetChangedUpdateLoop>> uiTargetChangedEvents;
+	
+// handle =====================================================================================================================================
+	void RemoveUiTargetEvent(std::string menuName, std::string target){
+		auto key = std::pair(gfuncs::ToLowerCase(menuName), gfuncs::ToLowerCase(target));
+		std::lock_guard lock(uiTargetChangedMutex);
+		auto it = uiTargetChangedEvents.find(key);
+		if (it != uiTargetChangedEvents.end()){
+			if (!it->second->running.load(std::memory_order_acquire)){
+				uiTargetChangedEvents.erase(it);
+			}
+		}
+	}	
+
+	bool IsHandleRegisteredForUiTargetChangedEvent(std::string menuName, std::string target, RE::VMHandle& handle){
+		if (menuName.empty() || target.empty()){
+			return false;
+		}
+		
+		auto key = std::pair(gfuncs::ToLowerCase(menuName), gfuncs::ToLowerCase(target));
+		
+		std::lock_guard lock(uiTargetChangedMutex);
+		
+		auto it = uiTargetChangedEvents.find(key);
+		if (it != uiTargetChangedEvents.end()){
+			return it->second->HasHandle(handle);
+		}
+		return false;
+	}
+	
+	bool RegisterHandleForUiTargetChangedEvent(std::string menuName, std::string target, RE::VMHandle& handle){
+		if (menuName.empty() || target.empty()){
+			return false;
+		}
+		
+		auto uiTargetValue = GetUiTargetValueAsStringCpp(menuName, target);
+		if (!uiTargetValue){
+			return false;
+		}
+		
+		auto key = std::pair(gfuncs::ToLowerCase(menuName), gfuncs::ToLowerCase(target));
+		
+		std::lock_guard lock(uiTargetChangedMutex);
+		
+		auto it = uiTargetChangedEvents.find(key);
+		if (it != uiTargetChangedEvents.end()){
+			return it->second->AddHandle(handle);
+		}
+		
+		std::shared_ptr<UITargetChangedUpdateLoop> loop = std::make_shared<UITargetChangedUpdateLoop>(menuName, target, uiTargetValue.value(), handle);
+		uiTargetChangedEvents[key] = loop;
+		
+		return true;
+	}
+	
+	bool UnregisterHandleForUiTargetChangedEvent(std::string menuName, std::string target, RE::VMHandle& handle){
+		if (menuName.empty() || target.empty()){
+			return false;
+		}
+		
+		auto key = std::pair(gfuncs::ToLowerCase(menuName), gfuncs::ToLowerCase(target));
+		
+		std::lock_guard lock(uiTargetChangedMutex);
+		
+		auto it = uiTargetChangedEvents.find(key);
+		if (it != uiTargetChangedEvents.end()){
+			return it->second->RemoveHandle(handle);
+		}
+		
+		return false;
+	}
+	
+	int UnregisterHandleForUiTargetChangedEvent_All(RE::VMHandle& handle){
+		std::lock_guard lock(uiTargetChangedMutex);
+		
+		int count = 0;
+		for (auto pair : uiTargetChangedEvents){
+			if (pair.second){
+				if (pair.second->RemoveHandle(handle)){
+					count++;
+				}
+			}
+		}
+		
+		return count;
+	}
+
+// form =====================================================================================================================================
+	
+	bool IsFormRegisteredForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::TESForm* eventReceiver){
+		if (!gfuncs::IsFormValid(eventReceiver)){ 
+			return false;
+		}
+		
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return IsHandleRegisteredForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool RegisterFormForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::TESForm* eventReceiver){
+		if (!gfuncs::IsFormValid(eventReceiver)){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever{}", menuName, target, gfuncs::GetFormNameAndId(eventReceiver));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return RegisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool UnregisterFormForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::TESForm* eventReceiver){
+		if (!gfuncs::IsFormValid(eventReceiver)){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever{}", menuName, target, gfuncs::GetFormNameAndId(eventReceiver));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	int UnregisterFormForUiTargetChangedEvent_All(RE::StaticFunctionTag*, RE::TESForm* eventReceiver){
+		if (!gfuncs::IsFormValid(eventReceiver)){
+			return 0;
+		}
+		
+		logger::debug("eventReciever{}", gfuncs::GetFormNameAndId(eventReceiver));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent_All(handle); 
+	}
+
+// Alias =====================================================================================================================================
+	
+	bool IsAliasRegisteredForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::BGSBaseAlias* eventReceiver){
+		if (!eventReceiver){ 
+			return false;
+		}
+		
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return IsHandleRegisteredForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool RegisterAliasForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::BGSBaseAlias* eventReceiver){
+		if (!eventReceiver){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever{}", menuName, target, eventReceiver->aliasName);
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return RegisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool UnregisterAliasForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::BGSBaseAlias* eventReceiver){
+		if (!eventReceiver){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever{}", menuName, target, eventReceiver->aliasName);
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	int UnregisterAliasForUiTargetChangedEvent_All(RE::StaticFunctionTag*, RE::BGSBaseAlias* eventReceiver){
+		if (!eventReceiver){
+			return 0;
+		}
+		
+		logger::debug("eventReciever{}", eventReceiver->aliasName);
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent_All(handle); 
+	}
+	
+
+// ActiveMagicEffect =====================================================================================================================================
+	
+	bool IsActiveMagicEffectRegisteredForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::ActiveEffect* eventReceiver){
+		if (!eventReceiver){ 
+			return false;
+		}
+		
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return IsHandleRegisteredForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool RegisterActiveMagicEffectForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::ActiveEffect* eventReceiver){
+		if (!eventReceiver){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever base effect{}", menuName, target, gfuncs::GetFormNameAndId(eventReceiver->GetBaseObject()));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return RegisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	bool UnregisterActiveMagicEffectForUiTargetChangedEvent(RE::StaticFunctionTag*, std::string menuName, std::string target, RE::ActiveEffect* eventReceiver){
+		if (!eventReceiver){
+			return false;
+		}
+		
+		logger::debug("menuName [{}] target[{}] eventReciever base effect{}", menuName, target, gfuncs::GetFormNameAndId(eventReceiver->GetBaseObject()));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent(menuName, target, handle);
+	}
+	
+	int UnregisterActiveMagicEffectForUiTargetChangedEvent_All(RE::StaticFunctionTag*, RE::ActiveEffect* eventReceiver){
+		if (!eventReceiver){
+			return 0;
+		}
+		
+		logger::debug("eventReciever base effect{}", gfuncs::GetFormNameAndId(eventReceiver->GetBaseObject()));
+		auto handle = gfuncs::GetHandle(eventReceiver);
+		return UnregisterHandleForUiTargetChangedEvent_All(handle); 
+	}
+	
+    bool BindPapyrusFunctions(RE::BSScript::IVirtualMachine* vm) {
         vm->RegisterFunction("ActionScriptArrayArgToStringArray", "DbSkseFunctions", ActionScriptArrayArgToStringArray);
         vm->RegisterFunction("StringArrayToActionScriptArrayArg", "DbSkseFunctions", StringArrayToActionScriptArrayArg);
         vm->RegisterFunction("GetUITargetType", "DbSkseFunctions", GetUiTargetType);
@@ -1176,10 +2000,35 @@ namespace gfx {
         vm->RegisterFunction("GetUITargetValueAsString", "DbSkseFunctions", GetUiTargetValueAsString);
         vm->RegisterFunction("SetUiTargetValue", "DbSkseFunctions", SetUiTargetValue);
         vm->RegisterFunction("InvokeUiTargetFunction", "DbSkseFunctions", InvokeUiTargetFunction);
+        vm->RegisterFunction("InvokeUiTargetFunctionWithReturn", "DbSkseFunctions", InvokeUiTargetFunctionWithReturn);
         vm->RegisterFunction("GetUiTargetMembers", "DbSkseFunctions", GetUiTargetMembers);
         vm->RegisterFunction("GetUiTargetMembersData", "DbSkseFunctions", GetUiTargetMembersData);
         vm->RegisterFunction("FindUiMember", "DbSkseFunctions", FindUiMember);
         vm->RegisterFunction("SetBookMenuText", "DbSkseFunctions", SetBookMenuText);
-        return true;
+        vm->RegisterFunction("GetUITargetVisibleRect", "DbSkseFunctions", GetUITargetVisibleRect);
+        vm->RegisterFunction("GetScreenResolution", "DbSkseFunctions", GetScreenResolution);
+        vm->RegisterFunction("GetUiSwfImagePaths", "DbSkseFunctions", GetUiSwfImagePaths);
+		
+		//UiTargetChangedEvents
+		
+		//Form
+		vm->RegisterFunction("IsFormRegisteredForUiTargetChangedEvent", "DbSkseEvents", IsFormRegisteredForUiTargetChangedEvent);
+		vm->RegisterFunction("RegisterFormForUiTargetChangedEvent", "DbSkseEvents", RegisterFormForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterFormForUiTargetChangedEvent", "DbSkseEvents", UnregisterFormForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterFormForUiTargetChangedEvent_All", "DbSkseEvents", UnregisterFormForUiTargetChangedEvent_All);
+		
+		//Alias
+		vm->RegisterFunction("IsAliasRegisteredForUiTargetChangedEvent", "DbSkseEvents", IsAliasRegisteredForUiTargetChangedEvent);
+		vm->RegisterFunction("RegisterAliasForUiTargetChangedEvent", "DbSkseEvents", RegisterAliasForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterAliasForUiTargetChangedEvent", "DbSkseEvents", UnregisterAliasForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterAliasForUiTargetChangedEvent_All", "DbSkseEvents", UnregisterAliasForUiTargetChangedEvent_All);
+		
+		//ActiveMagicEffect
+		vm->RegisterFunction("IsActiveMagicEffectRegisteredForUiTargetChangedEvent", "DbSkseEvents", IsActiveMagicEffectRegisteredForUiTargetChangedEvent);
+		vm->RegisterFunction("RegisterActiveMagicEffectForUiTargetChangedEvent", "DbSkseEvents", RegisterActiveMagicEffectForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterActiveMagicEffectForUiTargetChangedEvent", "DbSkseEvents", UnregisterActiveMagicEffectForUiTargetChangedEvent);
+		vm->RegisterFunction("UnregisterActiveMagicEffectForUiTargetChangedEvent_All", "DbSkseEvents", UnregisterActiveMagicEffectForUiTargetChangedEvent_All);
+		
+		return true;
     }
 }

@@ -22,12 +22,27 @@ Int[] Function GetRandomHSL() Global
     Return HSL
 EndFunction
 
+int Function GetRandomColor() Global 
+    return Utility.RandomInt(0, 16777215)
+EndFunction
+
+int[] Function GetRandomColors(int size) Global 
+    int[] colors = Utility.CreateIntArray(size)
+    int i = 0 
+    while i < size 
+        colors[i] =  Utility.RandomInt(0, 16777215)
+        i += 1
+    EndWhile
+
+    return colors
+EndFunction
+
 int[] function colorHexToRGB(string colorHex) Global
     return dbColorFunctions.intToRGB(DbMiscFunctions.ConvertHexToInt(colorHex))
 EndFunction
 
 String function RGBToColorHex(int[] rgb) Global
-    return DbMiscFunctions.ConvertIntToHex(RGBToInt(rgb[0], rgb[1], rgb[2]))
+    return DbMiscFunctions.ConvertIntToHex(RGBToInt(rgb[0], rgb[1], rgb[2]), 0)
 EndFunction
 
 ;Convert R G B to single int (base 10 instead of base 16 for hex)
@@ -35,6 +50,10 @@ Int Function RGBToInt(Int R, Int G, Int B) Global
     Int ColorInt = (R * 65536) + (G * 256) + (B) 
     Return colorInt
 EndFunction   
+
+int Function RGBToIntA(int[] RGB) Global 
+	return RGBToInt(RGB[0], RGB[1], RGB[2])
+EndFunction
 
 ;Opposite of RGBToInt. Convert RGBInt (base 10) to seperate R G B values and return float array. [0] = R, [1] = G, [2] = B
 Int[] Function IntToRGB(Int RGBInt) Global
@@ -49,7 +68,6 @@ EndFunction
 Int[] Function ColorIntToHSL(Int iColor) Global
     int[] RGB = IntToRGB(iColor)
     return RGBToHSL(RGB[0], RGB[1], RGB[2])
-
 EndFunction
 
 ;rgb / hsl conversion functions I wrote from following this guide: 
@@ -104,7 +122,22 @@ int[] Function RGBToHSL(int R, int G, int B) Global
     return ihsl
 EndFunction 
 
-;convert HSL to RGB format and return in int array. [0] = R [1] = G [2] = B 
+int[] Function RGBToHSLA(int[] RGB) Global 
+	return RGBToHSL(RGB[0], RGB[1], RGB[2])
+EndFunction
+
+;convert h, s, l to color int
+int Function HSLToInt(int H, int S, int L) Global 
+	int[] rgb = HSLToRGB(H, S, L)
+	return RGBToInt(rgb[0], rgb[1], rgb[2])
+EndFunction
+
+;convert HSL array [h, s, l] to color int
+int Function HSLToIntA(int[] HSL) Global 
+	return HSLToInt(HSL[0], HSL[1], HSL[2])
+EndFunction
+
+;convert HSL to RGB format and return in int array. [0] = R [1] = G [2] = B
 ;S and L input should be between 0 and 100 (percent)
 Int[] Function HSLToRGB(int H, int S, int L) Global
     Float[] RGB = New Float[3]
@@ -145,27 +178,32 @@ Int[] Function HSLToRGB(int H, int S, int L) Global
     Return iRGB
 EndFunction
 
+;convert the HSL array [h, s, l] to rgb
+Int[] Function HSLToRGBA(int[] HSL) Global
+	return HSLToRGB(HSL[0], HSL[1], HSL[2])
+EndFunction
 
 float Function RGBMin(float r, float g, float b) Global
-    If r < g && r < b 
-        return r 
-    Elseif g < r && g < b 
-        return g 
-    Else 
-        return b 
+    float m = r
+    if g < m
+        m = g
     Endif
-Endfunction
-
+    if b < m
+        m = b
+    Endif
+    return m
+EndFunction
 
 float Function RGBMax(float r, float g, float b) Global
-    If r > g && r > b 
-        return r 
-    Elseif g > r && g > b 
-        return g 
-    Else 
-        return b 
+    float m = r
+    if g > m
+        m = g
     Endif
-EndFunction  
+    if b > m
+        m = b
+    Endif
+    return m
+EndFunction
 
 Float Function RGBChannel(Float t1, Float t2, Float c) Global 
     Float Channel
@@ -199,7 +237,7 @@ EndFunction
 ;for use in text replacement, such as in books, or MCM text. 
 ;Adds color font to string
 String Function AddColorFont(String s, Int iColor) Global
-    return "<font color='#" + DbMiscFunctions.ConvertIntToHex(iColor) +"'>" + s + "</font>"
+    return "<font color='#" + DbMiscFunctions.ConvertIntToHex(iColor, 0) +"'>" + s + "</font>"
 EndFunction
 
 

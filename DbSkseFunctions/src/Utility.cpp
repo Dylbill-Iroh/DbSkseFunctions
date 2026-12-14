@@ -13,6 +13,7 @@
 #include "RE/B/BSCoreTypes.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TypeTraits.h"
+#include "SKSE/Logger.h"
 #include "Serialization.h"
 #include "editorID.hpp"
 #include "SharedVariables.h"
@@ -121,8 +122,39 @@ std::string GetLastMenuOpened(RE::StaticFunctionTag*) {
     return sv::lastMenuOpened;
 }
 
+// Names of all open menus, in stack order: the first is at the bottom, the last is the one on top.
+std::vector<std::string> GetAllMenusOpened(RE::StaticFunctionTag*) {
+	std::vector<std::string> v;
+
+	auto* ui = RE::UI::GetSingleton();
+	if (!ui) {
+		return v;
+	}
+
+	for (auto& menu : ui->menuStack) {
+		if (!menu) {
+			continue;
+		}
+		for (auto& entry : ui->menuMap) {
+			if (entry.second.menu && entry.second.menu.get() == menu.get()) {
+				std::string name = gfuncs::SafeString(entry.first.c_str());
+				if (name.empty()){
+					continue;
+				}
+				v.push_back(name);
+				break;
+			}
+		}
+	}
+	return v;
+}
+
 void RefreshItemMenu(RE::StaticFunctionTag*) {
     gfuncs::RefreshItemMenu();
+}
+
+void RefreshMapMenu(RE::StaticFunctionTag*) {
+	gfuncs::RefreshMapMenu();
 }
 
 RE::TESForm* GetLoadMenuLocation() {
@@ -1267,7 +1299,7 @@ bool SaveObjectReferenceBaseScripts(SKSE::SerializationInterface* ssi){
 	}
 
 	const auto size = ObjectReferenceBaseScripts.size();
-	logger::debug("record[{}] ObjectReferenceBaseScripts size[{}]", 'UTr7', size);
+	logger::trace("record[{}] ObjectReferenceBaseScripts size[{}]", 'UTr7', size);
 	
 	if (!ssi->WriteRecordData(size)) {
 		logger::error("record[{}] Failed to write size of ObjectReferenceBaseScripts!", 'UTr7');
@@ -1320,7 +1352,7 @@ bool LoadObjectReferenceBaseScripts(SKSE::SerializationInterface* ssi){
 		return false;
 	}
 
-	logger::debug("load arr size = {}", size);
+	logger::trace("load arr size = {}", size);
 
 	for (std::size_t i = 0; i < size; ++i) {
 		RE::FormID formID;
@@ -1353,7 +1385,7 @@ bool LoadObjectReferenceBaseScripts(SKSE::SerializationInterface* ssi){
 				return false;
 			} 
 			v.push_back(scriptName);
-			logger::debug("loaded script [{}] on formid[{:08X}]", scriptName, formID);
+			logger::trace("loaded script [{}] on formid[{:08X}]", scriptName, formID);
 		}
 		
 		if (formIdResolved) {
@@ -1366,7 +1398,7 @@ bool LoadObjectReferenceBaseScripts(SKSE::SerializationInterface* ssi){
 	
 	ObjectReferenceBaseScriptsMutex.unlock();
 	
-	logger::debug("new ObjectReferenceBaseScripts size is [{}]", size);
+	logger::trace("new ObjectReferenceBaseScripts size is [{}]", size);
 	if (size > 0){ 
 		AddObjectLoadedEventSink();
 	}
@@ -1692,62 +1724,46 @@ std::string GetThisFunctionName(RE::BSScript::Internal::VirtualMachine* vm, cons
 } 
 
 std::string GetClipBoardText(RE::StaticFunctionTag*) {
-    // Try opening the clipboard
+    std::string result;
     if (!OpenClipboard(nullptr)) {
-        logger::error("Couldn't open clipboard");
-        return "";
+        return result;
     }
-
-    HANDLE hData = GetClipboardData(CF_TEXT);
-    if (hData == nullptr) {
-        logger::error("Clipboard data not found");
-        CloseClipboard();
-        return "";
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto* wide = static_cast<const wchar_t*>(GlobalLock(data))) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+            if (len > 1) {
+                result.resize(len - 1);
+                WideCharToMultiByte(CP_UTF8, 0, wide, -1, result.data(), len, nullptr, nullptr);
+            }
+            GlobalUnlock(data);
+        }
     }
-
-    char* pszText = static_cast<char*>(GlobalLock(hData));
-    if (pszText == nullptr) {
-        logger::error("Couldn't GlobalLock Clipboard Data");
-        CloseClipboard();
-        return "";
-    }
-
-    std::string text(pszText);
-
-    // Release the lock
-    GlobalUnlock(hData);
-
-    // Release the clipboard
     CloseClipboard();
-
-    return text;
+    return result;
 }
 
-bool SetClipBoardText(RE::StaticFunctionTag*, std::string sText) {
-    if (sText.length() == 0) {
+bool SetClipBoardText(RE::StaticFunctionTag*, std::string text) {
+    int wideLen = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (wideLen <= 0) {
         return false;
     }
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, wideLen * sizeof(wchar_t));
+    if (!memory) {
+        return false;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, static_cast<wchar_t*>(GlobalLock(memory)), wideLen);
+    GlobalUnlock(memory);
 
-    const char* output = sText.data();
-    const size_t len = strlen(output) + 1;
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, len);
-    memcpy(GlobalLock(hMem), output, len);
-    GlobalUnlock(hMem);
-    // Try opening the clipboard
     if (!OpenClipboard(nullptr)) {
-        logger::error("Couldn't open clipboard");
+        GlobalFree(memory);
         return false;
     }
-
     EmptyClipboard();
-    auto Handle = SetClipboardData(CF_TEXT, hMem);
-
-    if (Handle == NULL) {
-        logger::error("Couldn't set clipboard data");
+    if (!SetClipboardData(CF_UNICODETEXT, memory)) { //on success the clipboard owns memory
+        GlobalFree(memory);
         CloseClipboard();
         return false;
     }
-
     CloseClipboard();
     return true;
 }
@@ -1765,12 +1781,28 @@ std::string RemoveWhiteSpaces(RE::StaticFunctionTag*, std::string s){
 	return gfuncs::RemoveWhiteSpace(s);
 }
 
+std::string StringReplace(RE::StaticFunctionTag*, std::string targetStr, std::string searchStr, std::string replaceStr, int count, int startIndex){
+	return gfuncs::StringReplace(targetStr, searchStr, replaceStr, count, startIndex);
+}
+
+std::vector<std::string> StringReplaceInArray(RE::StaticFunctionTag*, std::vector<std::string> arr, std::string searchStr, std::string replaceStr, int count, int startIndex){
+	return gfuncs::StringReplaceInArray(arr, searchStr, replaceStr, count, startIndex);
+}
+
 std::vector<std::string> SortStringArray(RE::StaticFunctionTag*, std::vector<std::string> strings, bool descending){
 	return gfuncs::SortStringArray(strings, descending); 
 }
 
 std::string JoinStrings(RE::StaticFunctionTag*, std::vector<std::string> arr, std::string delim){
 	return gfuncs::JoinStrings(arr, delim);
+}
+
+std::string JoinStringsClamped(RE::StaticFunctionTag*, std::vector<std::string> arr, std::string delim, int startIndex, int endIndex){
+	return gfuncs::JoinStringsClamped(arr, delim, startIndex, endIndex);
+}
+
+std::string AddStringBeforeCapsInString(RE::StaticFunctionTag*, std::string s, std::string toAdd, std::vector<std::string> ignoredStringsList) {
+	return gfuncs::AddStringBeforeCapsInString(s, toAdd, ignoredStringsList);
 }
 
 //go down the list and combine each arra_A element with arra_B element seperated by the seperator. 
@@ -1833,6 +1865,40 @@ std::vector<std::string> GetStringsThatContain(RE::StaticFunctionTag*, std::vect
 	}
 	
 	return v;
+}
+
+// For each string in arr: if it's in keys (ignoring case), returns the string at the same index in values.
+// Otherwise notFoundPrefix + the string, with spaces added before capital letters if addSpacesBeforeCaps.
+// Empty strings stay empty. If a key is listed twice, the first one is used.
+std::vector<std::string> GetMappedStrings(RE::StaticFunctionTag*, std::vector<std::string> arr, std::vector<std::string> keys, std::vector<std::string> values, std::string notFoundPrefix, bool addSpacesBeforeCaps) {
+	std::unordered_map<std::string, size_t> indexByLowerKey;
+	indexByLowerKey.reserve(keys.size());
+	size_t count = std::min(keys.size(), values.size());
+	for (size_t i = 0; i < count; i++) {
+		std::string lower = keys[i];
+		gfuncs::ConvertToLowerCase(lower);
+		indexByLowerKey.try_emplace(std::move(lower), i);
+	}
+
+	std::vector<std::string> result;
+	result.reserve(arr.size());
+	for (const std::string& s : arr) {
+		if (s.empty()) {
+			result.emplace_back();
+			continue;
+		}
+
+		std::string lower = s;
+		gfuncs::ConvertToLowerCase(lower);
+		auto it = indexByLowerKey.find(lower);
+		if (it != indexByLowerKey.end() && !values[it->second].empty()) {
+			result.push_back(values[it->second]);
+			continue;
+		}
+
+		result.push_back(notFoundPrefix + (addSpacesBeforeCaps ? gfuncs::AddStringBeforeCapsInString(s, " ", {}) : s));
+	}
+	return result;
 }
 
 // int Function FindInStringArray(string[] arr, string searchStr, bool last = false) Global Native
@@ -2303,6 +2369,8 @@ float ConvertEnglishTextToFloat(RE::StaticFunctionTag*, std::string text){
 }
 
 std::vector<std::string> CreateSequentialStringArray(RE::StaticFunctionTag*, int size, std::string startValue, float step, bool up) {
+	logger::trace("size[{}] startValue[{}] step[{}] up[{}]", size,  startValue, step, up);
+	
 	if (size <= 0){
 		return std::vector<std::string>();
 	}
@@ -2424,7 +2492,7 @@ std::vector<float> CreateSequentialFloatArray(RE::StaticFunctionTag*, int size, 
 }
 
 bool ModHasFormType(RE::StaticFunctionTag*, std::string modName, int formType) {
-    logger::debug("modName[{}] formType[{}]", modName, formType);
+    logger::trace("modName[{}] formType[{}]", modName, formType);
 
 	auto* dataHandler = RE::TESDataHandler::GetSingleton();
     if (!dataHandler) {
@@ -2677,7 +2745,7 @@ std::string GetEffectsDescriptions(RE::BSTArray<RE::Effect*> effects) {
 
 std::string GetMagicItemDescription(RE::MagicItem* magicItem) {
     if (gfuncs::IsFormValid(magicItem)) {
-        logger::debug("{}", magicItem->GetName());
+        logger::trace("{}", magicItem->GetName());
         return GetEffectsDescriptions(magicItem->effects);
     }
     return "";
@@ -2883,7 +2951,7 @@ namespace descriptionHook {
 } 
 
 bool SetFormDescription(RE::StaticFunctionTag*, RE::TESForm* akForm, std::string desc) {
-	logger::debug("desc[{}]", desc);
+	logger::trace("desc[{}]", desc);
 	return descriptionHook::SetOverride(akForm, std::move(desc));
 }
 
@@ -3200,6 +3268,149 @@ bool FormNameContains(RE::TESForm* akForm, std::string& sFormName, bool checkIde
     return akFormNameContainsSFormName;
 }
 
+//send mod event ===========================================================================================================================
+enum class FunctionArgType { kBool, kInt, kFloat, kString, kForm };
+
+struct FunctionArg {
+	FunctionArgType type = FunctionArgType::kString;
+	bool b = false;
+	std::int32_t i = 0;
+	float f = 0.0f;
+	std::string s = "";
+	RE::TESForm* form = nullptr;
+};
+
+// Arguments whose count and types are set at runtime.
+class DynamicFunctionArguments : public RE::BSScript::IFunctionArguments {
+public:
+	std::vector<FunctionArg> args;
+
+	bool operator()(RE::BSScrapArray<RE::BSScript::Variable>& dst) const override {
+		dst.resize(static_cast<std::uint32_t>(args.size()));
+		for (std::size_t n = 0; n < args.size(); n++) {
+			auto& arg = args[n];
+			auto& var = dst[static_cast<std::uint32_t>(n)];
+			switch (arg.type) {
+			case FunctionArgType::kBool:
+				var.SetBool(arg.b);
+				break;
+			case FunctionArgType::kInt:
+				var.SetSInt(arg.i);
+				break;
+			case FunctionArgType::kFloat:
+				var.SetFloat(arg.f);
+				break;
+			case FunctionArgType::kForm:
+				if (arg.form) {
+					var.Pack(arg.form);
+				} else {
+					var.SetNone();
+				}
+				break;
+			default:
+				var.SetString(arg.s);
+				break;
+			}
+		}
+		return true;
+	}
+};
+
+// "0x14" = hex, "20" or "-123" = decimal (what Papyrus gives for "id:" + form.GetFormID()).
+// "0x800|MyMod.esp" = local form id in that plugin.
+RE::TESForm* ParseForm(const std::string& value) {
+	std::string idString = value;
+	std::string plugin;
+	auto separator = value.find('|');
+	if (separator != std::string::npos) {
+		idString = value.substr(0, separator);
+		plugin = value.substr(separator + 1);
+	}
+
+	std::int64_t id = 0;
+	try {
+		if (idString.size() > 2 && idString[0] == '0' && (idString[1] == 'x' || idString[1] == 'X')) {
+			id = static_cast<std::int64_t>(std::stoull(idString.substr(2), nullptr, 16));
+		} else {
+			id = std::stoll(idString, nullptr, 10);
+		}
+	} catch (...) {
+		logger::warn("SendModEvent: [{}] isn't a valid form id", value);
+		return nullptr;
+	}
+
+	RE::TESForm* akForm = nullptr;
+	auto formId = static_cast<RE::FormID>(static_cast<std::uint32_t>(id));
+	if (!plugin.empty()) {
+		auto* dataHandler = RE::TESDataHandler::GetSingleton();
+		akForm = dataHandler ? dataHandler->LookupForm(formId, plugin) : nullptr;
+	}
+	akForm = RE::TESForm::LookupByID(formId);
+	return gfuncs::IsFormValid(akForm, false, false) ? akForm : nullptr;
+}
+
+FunctionArg ParseFunctionArg(const std::string& element) {
+	FunctionArg arg;
+	auto colonIndex = element.find(':');
+	std::string prefix = colonIndex != std::string::npos ? gfuncs::ToLowerCase(element.substr(0, colonIndex)) : "";
+	std::string value = colonIndex != std::string::npos ? element.substr(colonIndex + 1) : element;
+
+	try {
+		if (prefix == "b") {
+			arg.type = FunctionArgType::kBool;
+			arg.b = gfuncs::StringToBool(value);
+			return arg;
+		}
+		if (prefix == "i") {
+			arg.type = FunctionArgType::kInt;
+			arg.i = gfuncs::ParseNumber<int>(value).value_or(0);
+			return arg;
+		}
+		if (prefix == "f") {
+			arg.type = FunctionArgType::kFloat;
+			arg.f = gfuncs::ParseNumber<float>(value).value_or(0.0f);
+			return arg;
+		}
+		if (prefix == "id") {
+			arg.type = FunctionArgType::kForm;
+			arg.form = ParseForm(value);
+			return arg;
+		}
+		if (prefix == "s"){
+			arg.type = FunctionArgType::kString;
+			arg.s = value;
+		}
+	} catch (...) {
+		logger::warn("SendModEvent: couldn't read [{}], sending it as a string", element);
+		arg = FunctionArg();
+		arg.s = element;
+		return arg;
+	}
+
+	// "s:" or no known prefix = string. With no known prefix the whole element is sent, colon included.
+	arg.type = FunctionArgType::kString;
+	arg.s = (prefix == "s") ? value : element;
+	return arg;
+}
+
+bool SendModEvent(RE::StaticFunctionTag*, std::string eventName, std::vector<std::string> eventArgs) {
+	auto* bssVm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+	if (!bssVm || eventName.empty()) {
+		return false;
+	}
+
+	// the VM deletes the arguments after the event is sent, the same as with MakeFunctionArguments
+	auto* args = new DynamicFunctionArguments();
+	args->args.reserve(eventArgs.size());
+	for (auto& element : eventArgs) {
+		args->args.push_back(ParseFunctionArg(element));
+	}
+
+	bssVm->SendEventAll(eventName, args);
+	return true;
+}
+//========================================================================================================================================================
+
 namespace Utility {
 	bool BindPapyrusFunctions(RE::BSScript::IVirtualMachine* vm) {
         logger::trace("Binding Utility Papyrus Functions");
@@ -3225,13 +3436,16 @@ namespace Utility {
         vm->RegisterFunction("IsWhiteSpace", "DbSkseFunctions", IsWhiteSpace);
         vm->RegisterFunction("CountWhiteSpaces", "DbSkseFunctions", CountWhiteSpaces);
         vm->RegisterFunction("RemoveWhiteSpaces", "DbSkseFunctions", RemoveWhiteSpaces);
+        vm->RegisterFunction("StringReplace", "DbSkseFunctions", StringReplace);
+        vm->RegisterFunction("StringReplaceInArray", "DbSkseFunctions", StringReplaceInArray);
         vm->RegisterFunction("SortStringArray", "DbSkseFunctions", SortStringArray);
         vm->RegisterFunction("JoinStrings", "DbSkseFunctions", JoinStrings);
+        vm->RegisterFunction("JoinStringsClamped", "DbSkseFunctions", JoinStringsClamped);
+        vm->RegisterFunction("AddStringBeforeCapsInString", "DbSkseFunctions", AddStringBeforeCapsInString);
         vm->RegisterFunction("CombineStringElements", "DbSkseFunctions", CombineStringElements);
-		
         vm->RegisterFunction("GetStringIndexes", "DbSkseFunctions", GetStringIndexes); 
-		
         vm->RegisterFunction("GetStringsThatContain", "DbSkseFunctions", GetStringsThatContain); 
+        vm->RegisterFunction("GetMappedStrings", "DbSkseFunctions", GetMappedStrings); 
         vm->RegisterFunction("FindInStringArray", "DbSkseFunctions", FindInStringArray); 
         vm->RegisterFunction("ConvertNumberStringToEnglishText", "DbSkseFunctions", ConvertNumberStringToEnglishText); 
         vm->RegisterFunction("ConvertEnglishTextToInt", "DbSkseFunctions", ConvertEnglishTextToInt); 
@@ -3265,8 +3479,11 @@ namespace Utility {
         vm->RegisterFunction("IsInMenu", "DbSkseFunctions", IsInMenu);
         vm->RegisterFunction("IsLocalMapMenuOpen", "DbSkseFunctions", IsLocalMapMenuOpen);
         vm->RegisterFunction("GetLastMenuOpened", "DbSkseFunctions", GetLastMenuOpened);
+        vm->RegisterFunction("GetAllMenusOpened", "DbSkseFunctions", GetAllMenusOpened);
         vm->RegisterFunction("RefreshItemMenu", "DbSkseFunctions", RefreshItemMenu);
+        vm->RegisterFunction("RefreshMapMenu", "DbSkseFunctions", RefreshMapMenu);
         vm->RegisterFunction("LoadMostRecentSaveGame", "DbSkseFunctions", LoadMostRecentSaveGame);
+        vm->RegisterFunction("SendModEvent", "DbSkseFunctions", SendModEvent);
 
         return true;
     }

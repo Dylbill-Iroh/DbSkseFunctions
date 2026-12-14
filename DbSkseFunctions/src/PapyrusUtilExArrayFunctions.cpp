@@ -91,6 +91,7 @@ namespace papyrusUtilExArrayFunctions {
 			vm->RegisterFunction("SortByIndexes", scriptName, SortByIndexes<CLASS>);                            \
 			vm->RegisterFunction("GetChangedIndexes", scriptName, GetChangedArrayIndexes<CLASS>);               \
 			vm->RegisterFunction("ChangeByIndexes", scriptName, ChangeArrayByIndexes<CLASS>);                   \
+			vm->RegisterFunction("GetFoundElements", scriptName, GetFoundArrayElements<CLASS>);                 \
             logger::info("scriptName[{}] type[{}]", scriptName, static_cast<int>(type));                        \
             return true;
             DB_MASTER_TYPE_LIST
@@ -221,6 +222,7 @@ namespace papyrusUtilExArrayFunctions {
 		vm->RegisterFunction("SortByIndexes", scriptName, SortByIndexes_p<T>);                                 
 		vm->RegisterFunction("GetChangedIndexes", scriptName, GetChangedArrayIndexes_p<T>);                                 
 		vm->RegisterFunction("ChangeByIndexes", scriptName, ChangeArrayByIndexes_p<T>);                           
+		vm->RegisterFunction("GetFoundElements", scriptName, GetFoundArrayElements_p<T>);                           
 	}
 	
 	bool RegisterSksePrimitiveArrayScript(RE::BSScript::Internal::VirtualMachine* vm, std::string scriptName, std::string propertyType){
@@ -320,17 +322,24 @@ namespace papyrusUtilExArrayFunctions {
 								}
 								
 								if	(RegisterPrimitiveSkseArrayAsFunction(vm, scriptName, returnType, inputType, functionName)){
-									logger::info("scriptname[{}], returnType[{}] inputType[{}] functionName[{}] registered", 
+									logger::info("scriptname[{}], returnType[{}] inputType[{}] functionName[{}] primitive registered", 
 										scriptName, returnType, inputType, functionName);
 								}
 								else {
-									logger::debug("scriptName [{}] returnType[{}] inputType[{}] functionName[{}]", 
-									scriptName, returnType, inputType, functionName);
-								
 									auto returnPropType = GetFormTypeFromPapyrusPropertyName(returnType);
 									auto inputPropType = GetFormTypeFromPapyrusPropertyName(inputType);
+									bool registered = false;
 									if (returnPropType && inputPropType){
-										RegisterSkseArrayAsFunction(vm, scriptName, returnPropType.value(), inputPropType.value(), functionName);
+										registered = RegisterSkseArrayAsFunction(vm, scriptName, returnPropType.value(), inputPropType.value(), functionName);
+									}
+									
+									if (registered){
+										logger::info("scriptName[{}] returnType[{}] inputType[{}] functionName[{}] registered", 
+										scriptName, returnType, inputType, functionName);
+									}
+									else {
+										logger::info("scriptName[{}] returnType[{}] inputType[{}] functionName[{}] failed to register", 
+										scriptName, returnType, inputType, functionName);
 									}
 								}
 							}

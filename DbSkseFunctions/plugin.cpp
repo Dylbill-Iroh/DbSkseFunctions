@@ -17,8 +17,10 @@
 #include <typeinfo>
 #include <any>
 #include <xbyak/xbyak.h>
+#include "RE/B/BSFixedString.h"
 #include "RE/B/BSIMusicType.h"
 #include "RE/B/BSPointerHandle.h"
+#include "RE/F/FunctionArguments.h"
 #include "RE/I/InputEvent.h"
 #include "RE/P/PlayerCharacter.h"
 #include "RE/T/TESForm.h"
@@ -71,6 +73,8 @@
 #include "Scene.h"
 #include "Message.h"
 #include "Package.h"
+#include "DbJsonUtil.h"
+#include "CameraFunctions.h"
 
 bool bPlayerIsInCombat = false;
 bool bRegisteredForPlayerCombatChange = false;
@@ -148,6 +152,8 @@ std::vector<RE::BSFixedString> itemMenus = {
 bool bActivateEventSinkEnabledByDefault = true; 
 bool bMenuOpenCloseEventSinkEnabled = true;
 bool bHookFormDescriptionEnabled = true;
+bool bMapMarkerColorsEnabled = true; 
+
 int iMaxArrowsSavedPerReference = 0;
 RE::TESForm* nullForm;
 RE::TESForm* xMarker;
@@ -200,6 +206,7 @@ void SetSettingsFromIniFile() {
     bActivateEventSinkEnabledByDefault = mINI::GetIniBool(ini, "Main", "bActivateEventSinkEnabledByDefault", true);
     bMenuOpenCloseEventSinkEnabled = mINI::GetIniBool(ini, "Main", "bMenuOpenCloseEventSinkEnabled", true);
     bHookFormDescriptionEnabled = mINI::GetIniBool(ini, "Main", "bHookFormDescriptionEnabled", true);
+    bMapMarkerColorsEnabled = mINI::GetIniBool(ini, "Main", "bMapMarkerColorsEnabled", true);
 
     logger::info("iFrameUpdateInterval set to {}", sv::iFrameUpdateInterval);
     //logger::info("gameTimerPollingInterval set to {} milliseconds", gameTimerPollingInterval); //no longer used, uses iFrameUpdateInterval instead
@@ -208,6 +215,7 @@ void SetSettingsFromIniFile() {
     logger::info("bActivateEventSinkEnabledByDefault set to {} ", bActivateEventSinkEnabledByDefault);
     logger::info("bMenuOpenCloseEventSinkEnabled set to {} ", bMenuOpenCloseEventSinkEnabled);
     logger::info("bHookFormDescriptionEnabled set to {} ", bHookFormDescriptionEnabled);
+    logger::info("bMapMarkerColorsEnabled set to {} ", bMapMarkerColorsEnabled);
 }
 
 enum logLevel { trace, debug, info, warn, error, critical };
@@ -215,7 +223,7 @@ enum debugLevel { notification, messageBox };
 
 //papyrus functions=============================================================================================================================
 float GetThisVersion(/* RE::BSScript::Internal::VirtualMachine* vm, const RE::VMStackID stackID,  */RE::StaticFunctionTag* functionTag) {
-    return float(10.16); 
+    return float(10.17); 
 } 
 
 std::vector<int> GetSkyrimVersion(RE::StaticFunctionTag*){
@@ -392,8 +400,12 @@ enum EventsEnum {
     EventEnum_OnMenuSystemClosed,
     EventEnum_OnLocalMapMenuOpened,
     EventEnum_OnLocalMapMenuClosed,
+	EventEnum_OnLeftStickDirectionChanged,
+	EventEnum_OnRightStickDirectionChanged,
+	EventEnum_OnLeftStickValueChanged,
+	EventEnum_OnRightStickValueChanged,
     EventEnum_First = EventEnum_OnLoadGame,
-    EventEnum_Last = EventEnum_OnLocalMapMenuClosed
+    EventEnum_Last = EventEnum_OnRightStickValueChanged
 };
 
 struct EventData {
@@ -1492,8 +1504,7 @@ struct FurnitureEventSink : public RE::BSTEventSink<RE::TESFurnitureEvent> {
             break;
         }
         
-        std::vector<RE::VMHandle> handles = eventDataPtrs[eventIndex]->GetHandles(
-            { actorObjRef, furnitureRef });
+        std::vector<RE::VMHandle> handles = eventDataPtrs[eventIndex]->GetHandles({ actorObjRef, furnitureRef });
 
         if (handles.size() > 0) {
             auto* args = RE::MakeFunctionArguments((RE::Actor*)actorRef, (RE::TESObjectREFR*)furnitureRef);
@@ -2946,10 +2957,10 @@ struct PerkEntryRunEventSink : public RE::BSTEventSink<RE::TESPerkEntryRunEvent>
             return RE::BSEventNotifyControl::kContinue;
         }
 
-        auto perkId = event->perkId;
-        auto owner = event->owner;
-        auto target = event->target;
-        auto flag = event->flag;
+        auto perkId = event->perkFormID;
+		auto owner = event->perkOwnerRef;
+		auto target = event->targetRef;
+		auto flag = event->perkEntryID;
 
         RE::BGSPerk* perk = RE::TESForm::LookupByID< RE::BGSPerk>(perkId);
         if (!gfuncs::IsFormValid(perk)) {
@@ -3505,6 +3516,169 @@ struct LocalMenuOpenCloseEventSink {
 };
 
 LocalMenuOpenCloseEventSink* localMenuOpenCloseEventSink;
+
+class GamepadStickDirectionEventSink : public RE::BSTEventSink<RE::InputEvent*> {
+public:
+    bool sinkAdded = false;
+	constexpr static float pressThreshold = 0.35f;    // stick must pass this to count as held
+    constexpr static float releaseThreshold = 0.3f;  // and drop below this to count as released, so it doesn't flicker at the edge
+    std::mutex gamepadStickDirectionMutex;
+
+	struct ThumbStick {
+		//0 = left, 1 = right
+		int stickIndex = 0;
+		int directionEventIndex = 0;
+		int valueEventIndex = 0;
+		
+		//-1 = left / down, 0 = centered, 1 = right / up
+		std::vector<int> xyDirections = std::vector<int>{0, 0};
+		std::vector<float> xyValues = std::vector<float>{0.0f, 0.0f};
+		// std::chrono::time_point<std::chrono::system_clock> lastTimeChangedEventSent;
+		
+		//in milliseconds;
+		int minTimeBetweenChangeEvents = 50;
+		
+		ThumbStick(int stickIndex){
+			// lastTimeChangedEventSent = std::chrono::system_clock::now();
+			this->stickIndex = stickIndex;
+			if (stickIndex == 0){
+				directionEventIndex = EventEnum_OnLeftStickDirectionChanged;
+				valueEventIndex = EventEnum_OnLeftStickValueChanged;
+			}
+			else {
+				directionEventIndex = EventEnum_OnRightStickDirectionChanged;
+				valueEventIndex = EventEnum_OnRightStickValueChanged;
+			}
+		}
+		
+		//stickindex 
+		void UpdateDirection(float xValue, float yValue){
+			std::vector<int> oldDirections = xyDirections;
+			std::vector<float> oldValues = xyValues;
+			
+			//[0] = true means direction changed. [1] = true means value changed.
+			std::array<bool, 2> xChanged = UpdateDirection(xValue, 0);
+			std::array<bool, 2> yChanged = UpdateDirection(yValue, 1);
+			
+			//x or y direction for this stick has changed.
+			if (xChanged[0] || yChanged[0]){
+				std::vector<RE::VMHandle> handles = eventDataPtrs[directionEventIndex]->globalHandles;
+				if (handles.size() > 0) {
+					auto* args = RE::MakeFunctionArguments(
+						(std::vector<int>)oldDirections, 
+						(std::vector<int>)xyDirections, 
+						(std::vector<float>)oldValues,
+						(std::vector<float>)xyValues
+					);
+					gfuncs::SendEvents(handles, eventDataPtrs[directionEventIndex]->sEvent, args);
+				}
+			}
+			
+			//x or y value for this stick has changed
+			if (xChanged[1] || yChanged[1]){ 
+				// auto now = std::chrono::system_clock::now();
+				// int millisecondsPassed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTimeChangedEventSent).count();
+				
+				//only send change event if enough time has passed, or the quadrant direction has changed.
+				// if (millisecondsPassed >= minTimeBetweenChangeEvents || xChanged[0] || yChanged[0]){ 
+					// lastTimeChangedEventSent = now;
+					std::vector<RE::VMHandle> handles = eventDataPtrs[valueEventIndex]->globalHandles;
+
+					if (handles.size() > 0) {
+						auto* args = RE::MakeFunctionArguments(
+							(std::vector<int>)oldDirections, 
+							(std::vector<int>)xyDirections, 
+							(std::vector<float>)oldValues,
+							(std::vector<float>)xyValues
+						);
+						gfuncs::SendEvents(handles, eventDataPtrs[valueEventIndex]->sEvent, args); 
+					}
+				// }
+			}
+		} 
+		
+	private:
+		std::array<bool, 2> UpdateDirection(float newValue, int index){
+			std::array<bool, 2> result = {false, false};
+			
+			int newDirection = xyDirections[index];
+			
+			if (newValue >= pressThreshold) {
+				newDirection = 1;
+			} else if (newValue <= -pressThreshold) {
+				newDirection = -1;
+			} else if (std::abs(newValue) < releaseThreshold) {
+				newDirection = 0;
+			}
+			
+			if (newDirection != xyDirections[index]){
+				xyDirections[index] = newDirection; 
+				result[0] = true;
+			}
+			
+			if (newValue != xyValues[index]){
+				xyValues[index] = newValue;
+				result[1] = true;
+			}
+			
+			return result;
+		}
+	};
+	
+	//0 = left stick, 1 = right stick
+	std::array<ThumbStick, 2> thumbSticks = {ThumbStick(0), ThumbStick(1)};
+    
+    RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* events, RE::BSTEventSource<RE::InputEvent*>*) {
+        if (!events) {
+            return RE::BSEventNotifyControl::kContinue;
+        }
+		
+		auto* event = *events;
+        while (event) {
+            if (event->GetEventType() != RE::INPUT_EVENT_TYPE::kThumbstick) {
+				event = event->next;
+                continue;
+            }
+			
+            auto* stick = static_cast<RE::ThumbstickEvent*>(event);
+			if (stick){
+				int index = (stick->idCode == RE::ThumbstickEvent::InputType::kRightThumbstick) ? 1 : 0;
+				gamepadStickDirectionMutex.lock();
+				thumbSticks[index].UpdateDirection(stick->xValue, stick->yValue);
+				gamepadStickDirectionMutex.unlock();
+			}
+			event = event->next;
+        }
+        return RE::BSEventNotifyControl::kContinue;
+    }
+};
+
+GamepadStickDirectionEventSink* gamepadStickDirectionEventSink;
+
+// Papyrus: raw stick value, -1.0 to 1.0
+// stick 0 = left stick, 1 = right stick
+std::vector<float> GetGamepadStickAxisValues(RE::StaticFunctionTag*, int stick) {
+	std::vector<float> v = {0.0, 0.0};
+	
+	if (stick < 0 || stick > 1){
+		return v;
+	}
+	if (!gamepadStickDirectionEventSink){
+		return v;
+	}
+	
+	if (!gamepadStickDirectionEventSink->sinkAdded){
+		return v;
+	}
+	
+    gamepadStickDirectionEventSink->gamepadStickDirectionMutex.lock();
+	v[0] = gamepadStickDirectionEventSink->thumbSticks[stick].xyValues[0];
+	v[1] = gamepadStickDirectionEventSink->thumbSticks[stick].xyValues[1];
+    gamepadStickDirectionEventSink->gamepadStickDirectionMutex.unlock();
+	
+    return v;
+}
+
 
 namespace ActiveEffectEvents {
     std::unordered_map<RE::ActiveEffect*, std::pair<std::chrono::system_clock::time_point, float>> activeEffectStartTimeMap;
@@ -4884,6 +5058,25 @@ void AddSink(int index) {
 			}
 		}
 		break;
+	
+	case EventEnum_OnLeftStickDirectionChanged:
+	case EventEnum_OnRightStickDirectionChanged:
+	case EventEnum_OnLeftStickValueChanged:
+	case EventEnum_OnRightStickValueChanged:
+		if (!eventDataPtrs[index]->isEmpty()){
+            eventDataPtrs[index]->sinkAdded = true;
+			if (!gamepadStickDirectionEventSink->sinkAdded){
+				gamepadStickDirectionEventSink->sinkAdded = true;
+				auto* inputManager = RE::BSInputDeviceManager::GetSingleton();
+				if (inputManager) {
+					inputManager->AddEventSink(gamepadStickDirectionEventSink);
+				}
+				else {
+					gamepadStickDirectionEventSink->sinkAdded = false;
+				}
+			}
+		}
+		break;
     } 
 }
 
@@ -5413,6 +5606,29 @@ void RemoveSink(int index) {
 			if (localMenuOpenCloseEventSink->sinkAdded) {
 				if (eventDataPtrs[EventEnum_OnLocalMapMenuOpened]->isEmpty() && eventDataPtrs[EventEnum_OnLocalMapMenuClosed]->isEmpty()){
 					localMenuOpenCloseEventSink->sinkAdded = false;
+				}
+			}
+		}
+		break;
+		
+	case EventEnum_OnLeftStickDirectionChanged:
+	case EventEnum_OnRightStickDirectionChanged:
+	case EventEnum_OnLeftStickValueChanged:
+	case EventEnum_OnRightStickValueChanged:
+		if (eventDataPtrs[index]->isEmpty()){
+            eventDataPtrs[index]->sinkAdded = false;
+			if (!eventDataPtrs[EventEnum_OnLeftStickDirectionChanged]->sinkAdded && !eventDataPtrs[EventEnum_OnRightStickDirectionChanged]->sinkAdded &&
+			    !eventDataPtrs[EventEnum_OnLeftStickValueChanged]->sinkAdded && !eventDataPtrs[EventEnum_OnRightStickValueChanged]->sinkAdded)
+			{
+				if (gamepadStickDirectionEventSink->sinkAdded){
+					gamepadStickDirectionEventSink->sinkAdded = false;
+					auto* inputManager = RE::BSInputDeviceManager::GetSingleton();
+					if (inputManager) {
+						inputManager->RemoveEventSink(gamepadStickDirectionEventSink);
+					}
+					else {
+						gamepadStickDirectionEventSink->sinkAdded = true;
+					}
 				}
 			}
 		}
@@ -5996,6 +6212,11 @@ void CreateEventSinks() {
         eventDataPtrs[EventEnum_OnMenuSystemClosed] = new EventData("OnMenuSystemClosedGlobal", EventEnum_OnMenuSystemClosed, 0, 'OMs1');
         eventDataPtrs[EventEnum_OnLocalMapMenuOpened] = new EventData("OnLocalMapMenuOpenedGlobal", EventEnum_OnLocalMapMenuOpened, 0, 'LMo0');
         eventDataPtrs[EventEnum_OnLocalMapMenuClosed] = new EventData("OnLocalMapMenuClosedGlobal", EventEnum_OnLocalMapMenuClosed, 0, 'LMo1');
+        
+		eventDataPtrs[EventEnum_OnLeftStickDirectionChanged] = new EventData("OnLeftStickDirectionChangedGlobal", EventEnum_OnLeftStickDirectionChanged, 0, 'SDc0');
+		eventDataPtrs[EventEnum_OnRightStickDirectionChanged] = new EventData("OnRightStickDirectionChangedGlobal", EventEnum_OnRightStickDirectionChanged, 0, 'SDc1');
+		eventDataPtrs[EventEnum_OnLeftStickValueChanged] = new EventData("OnLeftStickValueChangedGlobal", EventEnum_OnLeftStickValueChanged, 0, 'SDc2');
+		eventDataPtrs[EventEnum_OnRightStickValueChanged] = new EventData("OnRightStickValueChangedGlobal", EventEnum_OnRightStickValueChanged, 0, 'SDc3');
     }
 	
     if (!combatEventSink) { combatEventSink = new CombatEventSink(); } 
@@ -6034,6 +6255,7 @@ void CreateEventSinks() {
     if (!destructionStageChangedEventSink) { destructionStageChangedEventSink = new DestructionStageChangedEventSink(); }
     if (!objectREFRTranslationEventSink) { objectREFRTranslationEventSink = new ObjectREFRTranslationEventSink(); }
     if (!localMenuOpenCloseEventSink) { localMenuOpenCloseEventSink = new LocalMenuOpenCloseEventSink(); }
+    if (!gamepadStickDirectionEventSink) { gamepadStickDirectionEventSink = new GamepadStickDirectionEventSink(); }
     
     if (!activateEventSink->sinkAdded && bActivateEventSinkEnabledByDefault) {
 		auto* eventSourceholder = RE::ScriptEventSourceHolder::GetSingleton();
@@ -6353,7 +6575,13 @@ void MessageListener(SKSE::MessagingInterface::Message* message) {
 			logger::info("kPostLoad: sent to registered plugins once all plugins have been loaded");
 			break;
 
-        case SKSE::MessagingInterface::kPostLoadGame: {
+		case SKSE::MessagingInterface::kPreLoadGame: {
+			CameraFuncs::CancelZooms();
+			DbJsonUtil::OnPreLoadGame(); 
+			break;
+		}
+		
+		case SKSE::MessagingInterface::kPostLoadGame: {
             // You will probably want to handle this event if your plugin uses a Preload callback
             // as there is a chance that after that callback is invoked the game will encounter an error
             // while loading the saved game (eg. corrupted save) which may require you to reset some of your
@@ -6368,7 +6596,12 @@ void MessageListener(SKSE::MessagingInterface::Message* message) {
 
             break;
         }
-
+		
+		case SKSE::MessagingInterface::kSaveGame: {
+			DbJsonUtil::OnSaveGame();    
+			break;
+		}
+		
         case SKSE::MessagingInterface::kNewGame: {
             RegisterActorsForBowDrawAnimEvents();
             AttachDbSksePersistentVariablesScript();
@@ -6406,11 +6639,17 @@ void MessageListener(SKSE::MessagingInterface::Message* message) {
             papyrusInterface->Register(Message::BindPapyrusFunctions);
             papyrusInterface->Register(Package::BindPapyrusFunctions);
             papyrusInterface->Register(Utility::BindPapyrusFunctions);
+            papyrusInterface->Register(DbJsonUtil::BindPapyrusFunctions);
+            papyrusInterface->Register(CameraFuncs::BindPapyrusFunctions);
 			
             SetSettingsFromIniFile();
 			
 			if (bHookFormDescriptionEnabled){
 				descriptionHook::Install();
+			}
+			
+			if (bMapMarkerColorsEnabled){
+				MapMarkerColors::Install();
 			}
 			
             CreateEventSinks();
@@ -6549,6 +6788,9 @@ void SaveCallback(SKSE::SerializationInterface* ssi) {
 //init================================================================================================================================================================
 SKSEPluginLoad(const SKSE::LoadInterface* skse) {
     SKSE::Init(skse);
+	
+	// SKSE::Init(skse, { .trampoline = true, .trampolineSize = 64 });  // use the size you pass to AllocTrampoline now
+	
 	REL::Module::reset(); //make sure REL offsets are correct before touching them. Caused ctd when opening the game without this.
 	
 	SKSE::AllocTrampoline(450); // for the projectile impact hook

@@ -109,7 +109,7 @@ void SetupLog(std::string iniFilePath = "", std::string iniSection = "LOG", std:
         // Allocated once and never freed on purpose: the sink keeps a reference to it, and spdlog may still
         // flush during shutdown after normal static objects are destroyed.
         static std::ofstream* logFile = new std::ofstream();
-        logFile->open(logFilePath, std::ios::out | std::ios::trunc);
+		logFile->open(logFilePath, std::ios::out | std::ios::trunc | std::ios::binary);
         if (!logFile->is_open()) {
             throw std::runtime_error("couldn't open the log file");
         }
@@ -117,7 +117,7 @@ void SetupLog(std::string iniFilePath = "", std::string iniSection = "LOG", std:
         auto fileSinkPtr = std::make_shared<spdlog::sinks::ostream_sink_mt>(*logFile, true);  // true = flush after every message
         auto loggerPtr = std::make_shared<spdlog::logger>("log", std::move(fileSinkPtr));
         auto formatter = std::make_unique<spdlog::pattern_formatter>();
-        formatter->add_flag<function_name_formatter>('*').set_pattern("[%Y-%m-%d %H:%M:%S.%o] [%n] [%l] [%s.%#] [%*] %v");
+		formatter->add_flag<function_name_formatter>('*').set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%n] [%l] [%s.%#] [%*] %v");
         loggerPtr->set_formatter(std::move(formatter));
         spdlog::set_default_logger(std::move(loggerPtr));
     }

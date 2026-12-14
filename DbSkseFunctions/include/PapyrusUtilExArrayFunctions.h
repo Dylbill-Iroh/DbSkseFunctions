@@ -7,6 +7,7 @@
 #include "RE/B/BGSKeyword.h"
 #include "RE/B/BSFixedString.h"
 #include "RE/F/FormTypes.h"
+#include "RE/T/TESForm.h"
 #include "RE/T/TypeTraits.h"
 #include "Utility.h"
 #include "RE/RTTI.h"
@@ -976,6 +977,19 @@ namespace papyrusUtilExArrayFunctions {
 		return result;
 	}
 	
+	template <class T>
+		requires PapyrusObject<T>
+	std::vector<T*> GetFoundArrayElements(RE::StaticFunctionTag*, std::vector<T*> arr_A, std::vector<T*> arr_B, bool foundIn){
+		std::vector<T*> v;
+		for (auto* t : arr_B){
+			bool found = std::find(arr_A.begin(), arr_A.end(), t) != arr_A.end();
+			if (found == foundIn){
+				v.push_back(t);
+			}
+		}
+		
+		return v;
+	}
 // ===============================================================================================================================================================
 
 	
@@ -1142,28 +1156,50 @@ namespace papyrusUtilExArrayFunctions {
 		return returnStrings;
 	}
 	
-	//removeNoneBehavior 0 = no entries are removed, return array is the same size as the passed in array. 
-	//removeNoneBehavior 1 = only remove an element if the passed in array element is valid but failed to convert to the return type. 
-	//removeNoneBehavior 2 = remove all none entries from return array.
 	template <class T, class T2>
-		requires PapyrusObject<T> && PapyrusObject<T2> && (std::derived_from<T, T2> || std::derived_from<T2, T>)
+	requires PapyrusObject<T> && PapyrusObject<T2> && (std::derived_from<T, T2> || std::derived_from<T2, T>)
 	std::vector<T*> ArrayAs(RE::StaticFunctionTag*, std::vector<T2*> arr, bool removeNoneArrElements, bool removeFailedToConvertElements) {
-		if (arr.size() == 0) {
-			return std::vector<T*>(0);
-		}
-		
-		std::vector<T*> v; 
-		for (size_t i = 0; i < arr.size(); i++){
-			if (arr[i]){
-				T* t = skyrim_cast<T*>(arr[i]);
-				if (t){
-					v.push_back(t);
-				}
-				else if (!removeFailedToConvertElements){
+		std::vector<T*> v;
+		v.reserve(arr.size());
+
+		for (T2* element : arr) {
+			if (!element) {
+				if (!removeNoneArrElements) {
 					v.push_back(nullptr);
 				}
+				continue;
 			}
-			else if (!removeNoneArrElements){
+
+			T* t = nullptr;
+			if constexpr (std::derived_from<T2, T>) {
+				t = element;   // to a base class: always works, no cast needed
+			}
+			else {
+				if constexpr (std::derived_from<T2, RE::TESForm> && std::derived_from<T, RE::TESForm>) {
+					if (!gfuncs::IsFormValid(element)){
+						if (!removeNoneArrElements) {
+							v.push_back(nullptr);
+						}
+						continue;
+					}
+					
+					t = element->template As<T>();   // by form type
+					if (!gfuncs::IsFormValid(t)) {
+						if (!removeFailedToConvertElements) {
+							v.push_back(nullptr);
+						}
+						continue;
+					}
+				}
+				else {
+					t = skyrim_cast<T*>(element);    // game type info: non-forms, components, and anything As doesn't know
+				}
+			}
+
+			if (t) {
+				v.push_back(t);
+			}
+			else if (!removeFailedToConvertElements) {
 				v.push_back(nullptr);
 			}
 		}
@@ -1487,7 +1523,7 @@ namespace papyrusUtilExArrayFunctions {
 	
 	template <class T, class T2>
     	requires PapyrusPrimitive<T> && PapyrusPrimitive<T2>
-	std::vector<T> ArrayAs_p( RE::StaticFunctionTag*, std::vector<T2> arr, int removeNoneBehavior){
+	std::vector<T> ArrayAs_p( RE::StaticFunctionTag*, std::vector<T2> arr, bool removeNoneArrElements, bool removeFailedToConvertElements){
 		if (arr.size() == 0){
 			return std::vector<T>(0);
 		}
@@ -1502,28 +1538,70 @@ namespace papyrusUtilExArrayFunctions {
 		
 		if constexpr (std::same_as<T, std::string> && !std::same_as<T2, std::string>){
 			for (const auto value : arr) {
-				v.push_back(std::to_string(value));
+				std::string s = std::to_string(value);
+				if (!s.empty() || !removeNoneArrElements){
+					v.push_back(s);
+				}
 			}
 		}
 		else if constexpr (std::same_as<T2, std::string>){
 			if constexpr (std::same_as<T, bool>){
 				for (const auto value : arr) { 
 					std::string s = value;
-					gfuncs::ConvertToLowerCase((s));
-					bool b = s == "1" || s == "true";
-					v.push_back((b));
+					
+					if (s.empty() && removeNoneArrElements){
+						continue;
+					}
+					
+					gfuncs::ConvertToLowerCase(s);
+					
+					if (s == "1" || s == "true"){
+						v.push_back(true);
+					}
+					else if (s == "0" || s == "false"){
+						v.push_back(false);
+					}
+					else if (!removeFailedToConvertElements){
+						v.push_back(false);
+					}
 				}
 			}
 			else if constexpr (std::same_as<T, std::int32_t>){
 				for (const auto value : arr) { 
 					// v.push_back(std::stoi(value)); //using safe parse number to avoid potential crashes
-					v.push_back(gfuncs::ParseNumber<std::int32_t>(value).value_or(0));
+					
+					std::string s = value;
+					
+					if (s.empty() && removeNoneArrElements){
+						continue;
+					}
+					
+					auto result = gfuncs::ParseNumber<std::int32_t>(s);
+					if (result){
+						v.push_back(result.value());
+					}
+					else if (!removeFailedToConvertElements){
+						v.push_back(0);
+					}
 				}
 			}
 			else if constexpr (std::same_as<T, float>){
 				for (const auto value : arr) { 
 					// v.push_back(std::stof(value)); //using safe parse number to avoid potential crashes
-					gfuncs::ParseNumber<float>(value).value_or(0.0f);
+					
+					std::string s = value;
+					
+					if (s.empty() && removeNoneArrElements){
+						continue;
+					}
+					
+					auto result = gfuncs::ParseNumber<float>(s);
+					if (result){
+						v.push_back(result.value());
+					}
+					else if (!removeFailedToConvertElements){
+						v.push_back(0.0f);
+					}
 				}
 			}
 		}
@@ -1687,6 +1765,19 @@ namespace papyrusUtilExArrayFunctions {
 		return result;
 	}
 	
+	template <class T>
+		requires PapyrusPrimitive<T>
+	std::vector<T> GetFoundArrayElements_p(RE::StaticFunctionTag*, std::vector<T> arr_A, std::vector<T> arr_B, bool foundIn){
+		std::vector<T> v;
+		for (auto t : arr_B){
+			bool found = std::find(arr_A.begin(), arr_A.end(), t) != arr_A.end();
+			if (found == foundIn){
+				v.push_back(t);
+			}
+		}
+		
+		return v;
+	}
 	
 	int RegisterDbSkseArrayScripts();
 	

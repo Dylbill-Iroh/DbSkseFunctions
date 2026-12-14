@@ -2,6 +2,8 @@
  -- Add CTRE and Xbyak package dependencies from xmake-repo
 add_requires("ctre")
 add_requires("xbyak")
+add_requires("jsoncpp")
+add_requires("zlib")
 
 -- for SetFormDescription, hooking GetDescription.
 add_requires("microsoft-detours")
@@ -35,6 +37,9 @@ add_rules("plugin.compile_commands.autoupdate", { outputdir = "." })
 
 -- =====================================================================================================================
 -- How to configure full_array_conversions
+-- first time build:
+-- xmake f -c -y -p windows -a x64 -m releasedbg --full_array_conversions=y --toolchain=msvc
+
 -- xmake f --full_array_conversions=y    # release
 -- xmake -r
 
@@ -72,7 +77,9 @@ target("DbSkseFunctions")
 
     -- Link the managed CTRE and Xbyak packages into this target
     add_packages("ctre", "xbyak")
+	add_packages("jsoncpp")
 	add_packages("microsoft-detours")
+	add_packages("zlib")
 	
     -- Windows SDK headers define ANSI/Unicode macro pairs that collide with
     -- this project's function names:

@@ -104,7 +104,12 @@ Form[] Function SortByIndexes(Form[] arr, int[] indexes) Global Native
 int[] Function GetChangedIndexes(Form[] preChangedArr, Form[] posChangedArr) Global Native 
 
 ; Filter arr by indexes and return new array. See GetChangedIndexes for more info.
-Form[] Function ChangeByIndexes(Form[] arr, int[] indexes) Global Native 
+Form[] Function ChangeByIndexes(Form[] arr, int[] indexes) Global Native
+
+; if foundIn == false, returns a new array that contains the elements of arr_B not found in arr_A.
+; If foundIn == true, returns a new array that contains the elements of arr_B that are found in arr_A.
+; The return array can contain duplicates. Use RemoveDuplicates after for a unique array.
+Form[] Function GetFoundElements(Form[] arr_A, Form[] arr_B, bool foundIn = true) Global Native
 
 ;  ArrayAs functions, returns a new array where each element of the passed in array is cast as the return type. 
 ;  If removeNoneArrElements, any none entry in the passed in array is removed from the return array. 
@@ -114,8 +119,8 @@ Form[] Function ChangeByIndexes(Form[] arr, int[] indexes) Global Native
 ;  Make sure the new function names contain ArrayAs.
 
 ;  Cast all Form array elements to Keyword and return new array.
-Keyword[] Function ArrayAsKeyword(Form[] arr, bool removeNoneArrElements = true, bool removeFailedToConvertElements = true) Global Native
+Keyword[] Function ArrayAsKeyword(Form[] arr, bool removeNoneArrElements = false, bool removeFailedToConvertElements = false) Global Native
 
 ;  Cast all Form array elements to ObjectReference and return new array.
-ObjectReference[] Function ArrayAsObjectRef(Form[] arr, bool removeNoneArrElements = true, bool removeFailedToConvertElements = true) Global Native
+ObjectReference[] Function ArrayAsObjectRef(Form[] arr, bool removeNoneArrElements = false, bool removeFailedToConvertElements = false) Global Native
 

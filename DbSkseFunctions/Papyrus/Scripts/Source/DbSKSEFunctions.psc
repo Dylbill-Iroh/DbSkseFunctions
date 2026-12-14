@@ -25,6 +25,72 @@ string function GetThisScriptName() Global Native
 ;EndFunction
 string function GetThisFunctionName() Global Native 
 
+; Send a mod event with variable arg types. Specify an arg type by using a prefix. 
+; "b:" for bool, "i:" for int, "f:" for float, "id:" for form, "s:" for string. 
+; Accepted ids are: "0x14" = hex, "20" or "-123" = int (what Papyrus gives for "id:" + form.GetFormID())
+; "0x800|MyMod.esp" or "2048|MyMod.esp" = local form id in that plugin, same as using GetFormFromFile.
+; This sends the event to all scripts that contain the event with the correct arg types, it doesn't need to be registered for. Example: 
+; string[] args = new string[6]
+; args[0] = "id:" + self.GetFormID()
+; args[1] = "b:true" 
+; args[2] = "i:" + 7
+; args[3] = "f:" + 11.1
+; args[4] = "s:" + "my string"
+; args[5] = "i:" + 101
+; DbSkseFunctions.SendModEvent("OnMyMod_CustomModEvent", args)
+; ;All scripts that contain this event will recieve it. Event args can be named whatever you want.
+; Event OnMyMod_CustomModEvent(Form sender, bool bArg, int iArg1, float fArg, string sArg, int iArg2)
+; EndEvent
+bool function SendModEvent(string eventName, string[] eventArgs = none) Global Native 
+
+;these in Camera.psc weren't working on SE 1.5.97 so I added them here.
+
+;Get current world / third person field of view
+float function GetWorldFOV() global native
+
+;if seconds > 0, zooms from the current fov to fov over that many seconds. A new call replaces a running zoom.
+;Note if wait == false, this runs in a new thread and won't pause your script. Otherwise it will pause your script until it has finished like utility.WaitMenuMode()
+;Use the OnWorldFovZoomFinished event if you need to know when it finished. The event doesn't have to be registered. 
+;If your script contains the event, it will recieve it. 
+bool function SetWorldFOV(float fov, float seconds = 0.0, bool wait = false) global native
+
+;returns true if SetWorldFOV was called and it hasn't finished yet.
+bool function IsCameraSettingWorldFOV() global native
+
+;Sent after a call from SetWorldFOV is finished. interrupted will be true if another SetWorldFOV call was made before the last one finished.
+;startFov = the fov before SetWorldFOV was called. targetFov and seconds are the params entered in the SetWorldFOV function.
+;currentFov is the current. Will be targetFov unless it was interrupted. elapsedTime will be seconds unless it was interrupted.
+;This event doesn't have to be registered for. If your script contains it, it will recieve the event, no matter which script called SetWorldFOV.
+Event OnWorldFovZoomFinished(float startFov, float targetFov, float currentFov, float seconds, float elapsedTime, bool interrupted)
+EndEvent
+
+;Get current first person field of view.
+float function GetFirstPersonFOV() global native
+
+;if seconds > 0, zooms from the current fov to fov over that many seconds. A new call replaces a running zoom.
+;Note if wait == false, this runs in a new thread and won't pause your script. Otherwise it will pause your script until it has finished like utility.WaitMenuMode()
+;Use the OnFirstPersonFovZoomFinished event if you need to know when it finished. The event doesn't have to be registered. 
+;If your script contains the event, it will recieve it. 
+bool function SetFirstPersonFOV(float fov, float seconds = 0.0, bool wait = false) global native
+
+;returns true if SetFirstPersonFOV was called and it hasn't finished yet.
+bool function IsCameraSettingFirstPersonFOV() global native
+
+;Sent after a call from SetFirstPersonFOV is finished. interrupted will be true if another SetFirstPersonFOV call was made before the last one finished.
+;startFov = the fov before SetFirstPersonFOV was called. targetFov and seconds are the params entered in the SetFirstPersonFOV function.
+;currentFov is the current. Will be targetFov unless it was interrupted. elapsedTime will be seconds unless it was interrupted.
+;This event doesn't have to be registered for. If your script contains it, it will recieve the event, no matter which script called SetFirstPersonFOV.
+Event OnFirstPersonFovZoomFinished(float startFov, float targetFov, float currentFov, float seconds, float elapsedTime, bool interrupted)
+EndEvent
+
+;[x, y, z]: x = right/left, y = forward/back, z = up/down, relative to the camera's target.
+;Only works if currently in third person. Returns empty array if in first person.
+float[] function GetThirdPersonCameraOffset() Global Native
+
+;[x, y, z]: x = right/left, y = forward/back, z = up/down, relative to the camera's target.
+;Only works if currently in third person.
+function SetThirdPersonCameraOffset(float[] offset) Global Native 
+
 ;get and set text from system clipboard, for copy / paste functionality
 String Function GetClipBoardText() Global Native
 Bool Function SetClipBoardText(String s) Global Native
@@ -34,6 +100,19 @@ Bool Function IsWhiteSpace(String c) Global Native
 int Function CountWhiteSpaces(String s) Global Native
 String Function RemoveWhiteSpaces(String s) Global Native
 
+;Replace instances of the SearchStr with the ReplaceStr in the TargetStr
+;Default count = 0 which means replace all instances. Otherwise only replace the Count number.
+;Example: 
+;String MyString = "A Yes, B Yes, C Yes"
+;String MyStringB = StringReplace(MyString, "Yes", "No")
+;String MyStringC = StringReplace(MyString, "Yes", "No", 2)
+;MyStringB == "A No, B No, C No"
+;MyStringC == "A No, B No, C Yes"
+String Function StringReplace(String targetStr, String searchStr, String replaceStr, int count = 0, int startIndex = 0) Global Native
+
+;Run StringReplace on every string in the arr, returning a new array.
+String[] Function StringReplaceInArray(String[] arr, String searchStr, String replaceStr, int count = 0, int startIndex = 0) Global Native
+
 ;Return a new string array that is the passed in arr, sorted.
 ;int or float type numbers present in strings are compared as actual numbers when sorting, if their position in a string matches. 
 ;E.G, if you have ["string 10", "string 9", "string 8"], sorted ascending returns ["string 8", "string 9", "string 10"]
@@ -42,6 +121,14 @@ string[] Function SortStringArray(string[] arr, bool descending = false) Global 
 
 ;join the strings in the arr seperated by delim into a single string
 string Function JoinStrings(String[] arr, string delim) Global Native
+
+;Same as JoinStrings but can specify a start and end index. if endIndex = -1 (default) it goes to the array's last index (.length - 1)
+string Function JoinStringsClamped(String[] arr, string delim = " ", int startIndex = 0, int endIndex = -1) Global Native
+
+;Add the toAdd string before capital letters found in s. E.G "MyStringValue" becomes "My String Value"
+;Only adds if the toAdd string is not found directly before the capital letter. Can also pass in an ignoredStringsList. 
+;If any strings in the ignoredStringsList is found directly before the capital letter, the toAdd string is not added.
+string Function AddStringBeforeCapsInString(string s, string toAdd = " ", string[] ignoredStringsList = none) Global Native
 
 ; go down the list and combine each arra_A element with arra_B element seperated by the seperator. 
 ; E.G, array_A[0] = "apples" array_A[1] = "oranges" array_B[0] = "pears" array_B[1] = "dates" and seperator = "/"
@@ -58,6 +145,11 @@ String[] Function GetStringIndexes(int[] indexes, string[] strings, string outOf
 ; if foundIndex == -1 (default), foundIndex is ignored entirely.
 ; So for example you can use string[] A_Strings = GetStringsThatContain(MyArray, "A", 0) to return all strings in arr that start with "A"
 string[] function GetStringsThatContain(string[] arr, string searchStr, int foundIndex = -1) Global Native
+
+; For each string in arr: if it's found in keys (case insensitive), returns the string at the same index in values.
+; Otherwise returns notFoundPrefix + the string, with spaces added before capital letters if addSpacesBeforeCaps.
+; Empty strings stay empty. keys and values should be the same length.
+string[] function GetMappedStrings(string[] arr, string[] keys, string[] values, string notFoundPrefix = "", bool addSpacesBeforeCaps = false) Global Native
 
 ; find the first or last string in the array that contains the searchStr and return its index in the array, or return -1 if not found.
 ; Essentially running StringUtil.Find(arr[i], searchStr) on every element in the arr.
@@ -696,6 +788,12 @@ bool Function IsLocalMapMenuOpen() Global Native
 
 string Function GetLastMenuOpened() Global Native
 
+;get all menus currently open
+string[] Function GetAllMenusOpened() Global Native
+
+;Forces the map menu to refresh. Use after changing map markers if the map menu is open to show their new appearance.
+Function RefreshMapMenu() Global Native
+
 ;forces item menus to update if they are open (inventory, container, barter ect...) 
 ;To display any changes made to items while an item menu is open, such as changing an item's name.
 Function RefreshItemMenu() Global Native
@@ -1244,11 +1342,50 @@ ObjectReference function GetHighlightedMapMarker() Global Native
 
 int function GetMapMarkerIconType(ObjectReference MapMarker) Global Native
 
-string function GetMapMarkerIconTypeString(ObjectReference MapMarker) Global Native
-
 int[] function GetMapMarkerIconTypes(ObjectReference[] MapMarkers) Global Native
 
+;get the string for the map marker icon type from above. kCity, kTown ect. 
+;also works for new map marker framework icon types.
+string function GetMapMarkerIconTypeString(ObjectReference MapMarker) Global Native
+
+;get the strings for the map markers icon types from above. kCity, kTown ect. 
+;also works for new map marker framework icon types.
+string[] function GetMapMarkerIconTypeStrings(ObjectReference[] MapMarkers) Global Native
+
+; The art for each icon type, "<swf>|<symbol>" or "<swf>|<symbol>|<frame>".
+;   - MMF icons, and vanilla icons an MMF config gives new art: the config's source .swf and exported symbol
+;   - other vanilla icons: SkyUI's map icon art, "skyui/mapmarkerart.swf|MapMarkerArt|<type + 1>"
+;   - types below 0, and MMF types with no source found: "" 
+string function GetMapMarkerIconPath(int iconType) Global Native
+
+; The art for each icon type, "<swf>|<symbol>" or "<swf>|<symbol>|<frame>".
+;   - MMF icons, and vanilla icons an MMF config gives new art: the config's source .swf and exported symbol
+;   - other vanilla icons: SkyUI's map icon art, "skyui/mapmarkerart.swf|MapMarkerArt|<type + 1>"
+;   - types below 0, and MMF types with no source found: ""
+string[] function GetMapMarkerIconPaths(int[] iconTypes) Global Native
+
+;Gets the string for the int iconType from above. kCity, kTown ect. 
+;also works for new map marker framework icon types.
+String function GetMapMarkerIconTypeStringInt(int iconType) Global Native
+
+;Gets the strings for the int iconTypes from above. kCity, kTown ect. 
+;also works for new map marker framework icon types.
+String[] function GetMapMarkerIconTypeStringInts(int[] iconTypes) Global Native
+
+;gets the int icon type for the passed in iconString. E.G "kCity" returns 1, "kTown" returns 2 ect.
+;also works for new map marker framework icon types.
+int Function GetMapMarkerIconTypeInt(string iconString) Global Native
+
+;gets the int icon types for the passed in iconStrings. E.G "kCity" = 1, "kTown" = 2 ect.
+;also works for new map marker framework icon types.
+int[] function GetMapMarkerIconTypeInts(string[] iconStrings) Global Native
+
 bool function SetMapMarkerIconType(ObjectReference MapMarker, int iconType) Global Native
+
+;Set the map marker icon given the iconString, if the iconString is a valid type.
+;valid iconString types are listed above, kCity, kTown ect or types found with the GetMapMarkerFrameworkIconTypeNames function.
+;Can also get string types with GetMapMarkerIconTypeString or GetMapMarkerIconTypeStringInt.
+bool function SetMapMarkerIconTypeString(ObjectReference MapMarker, string iconString) Global Native
 
 string function GetMapMarkerName(ObjectReference MapMarker) Global Native
 
@@ -1276,6 +1413,48 @@ int function GetMapMarkerVisibilityStatus(ObjectReference mapMarker) Global Nati
 ;3 for visible and can fast travel to.
 int[] function GetMapMarkerVisibilityStatuses(ObjectReference[] mapMarkers) Global Native
 	
+; Map marker icon colors, on the world map and the HUD compass. color is 0xRRGGBB, E.G 0xFF0000 for red, or -1 to remove it.
+; A map marker's own color is used first, then the color for its icon type.
+; Colors aren't save game persistent, so set them again on game load using the OnLoadGameGlobal event
+
+; Set the default color that all map markers use. Set to -1 to clear.
+Function SetMapMarkerDefaultColor(int color, int mode = 0) Global Native
+
+; Get the default color that all map markers use. Returns -1 if not set.
+int Function GetMapMarkerDefaultColor() Global Native
+
+; Set the color of one map marker's icon.
+; mode: 0 = tint, multiplies the icon's colors so its shading stays. 1 = solid, the whole icon is one flat color.
+bool function SetMapMarkerIconColor(ObjectReference mapMarker, int color, int mode = 0) Global Native
+
+; Returns the color set for the mapMarker ref. 
+; if upwardsColor is true and a color has not been set for the specific mapMarker with SetMapMarkerIconColor
+; It returns the color for the map marker's icon type set with SetMapMarkerIconTypeColor, or if that wasn't set 
+; it returns the default color set with SetMapMarkerDefaultColor. If also wasn't set or upwardsColor is false, returns -1 for not found.
+; In other words, if upwardsColor is true, it returns the color that will show on the map for the mapMarker
+int function GetMapMarkerIconColor(ObjectReference mapMarker, bool upwardsColor = false) Global Native
+
+int[] function GetMapMarkerIconColors(ObjectReference[] mapMarkers, bool upwardsColor = false) Global Native
+
+; Remove the colors set for map markers. Icon type colors stay.
+function ClearMapMarkerIconColors() Global Native
+
+; Set the color for all map markers with this icon type. iconType is an icon type string, E.G "kCity",
+; or a Map Marker Framework icon name from GetMapMarkerFrameworkIconTypeNames.
+; mode: 0 = tint, multiplies the icon's colors so its shading stays. 1 = solid, the whole icon is one flat color.
+bool function SetMapMarkerIconTypeColor(string iconType, int color, int mode = 0) Global Native
+
+; Returns the color set for the iconType with SetMapMarkerIconTypeColor.
+; If a color isn't set and upwardsColor, returns the default color set with SetMapMarkerDefaultColor.
+; If that also wasn't set or upwardsColor is false, returns -1.
+int function GetMapMarkerIconTypeColor(string iconType, bool upwardsColor = false) Global Native
+
+; Gets the colors set for iconTypes. See GetMapMarkerIconTypeColor for more info on upwardsColor.
+int[] function GetMapMarkerIconTypeColors(string[] iconTypes, bool upwardsColor = false) Global Native
+
+; Remove all icon type colors. Colors set for map markers stay.
+function ClearMapMarkerIconTypeColors() Global Native
+
 ;Is the ref currently visible on the local map? Only works if the local map menu is open.
 ;Use the OnLocalMapOpenedGlobal event from DbSkseEvents. 
 bool function IsRefVisibleOnLocalMap(ObjectReference ref) Global Native
@@ -1343,17 +1522,25 @@ function LogMapMarkerRefs(ObjectReference[] mapMarkers) Global Native
 
 bool function IsMapMarkerFrameworkInstalled() Global Native
 
-; The Map Marker Framework icon name of the marker's current icon, or "" if it's not an MMF icon.
-string function GetMapMarkerFrameworkIconTypeName(ObjectReference mapMarker) Global Native
+;get the number of extra map marker icons currently loaded by map marker framework
+int function GetNumOfMapMarkerFrameworkIcons() Global Native
 
-; All Map Marker Framework icon names in use, sorted.
+; Get all new Map Marker Framework icon names loaded.
 string[] function GetMapMarkerFrameworkIconTypeNames() Global Native
 
-; The icon type for an Map Marker Framework icon name (not case sensitive), or -1 if not found. Pass it to SetMapMarkerIconType.
+; Get all new map marker framework int types currently loaded. Indexes will match with GetMapMarkerFrameworkIconTypeNames indexes.
+int[] function GetMapMarkerFrameworkIconTypes() Global Native
+
+; The Map Marker Framework icon name of the marker's current icon, or "" if it's not an MMF icon.
+; Use GetMapMarkerIconTypeString to get the vanilla type string, kCity, kTown or the MMF type string. Supports all types.
+string function GetMapMarkerFrameworkIconTypeName(ObjectReference mapMarker) Global Native
+
+; Get the int icon type for an Map Marker Framework icon name (not case sensitive), or -1 if it's not an MMF type. Pass it to SetMapMarkerIconType.
+; Use GetMapMarkerIconTypeInt to get the vanilla int type, or an MMF type. Supports all types.
 int function GetMapMarkerFrameworkIconType(string iconName) Global Native
 
-; Give any map marker a Map Marker Framework icon, including markers made with CreateMapMarker.
-; To go back to a vanilla icon, use SetMapMarkerIconType.
+; Give any map marker a Map Marker Framework icon type. iconName must be found in GetMapMarkerFrameworkIconTypeNames()
+; Use SetMapMarkerIconTypeString to set for vanilla or MMF iconNames, kCity, kTown ect or MMF icon names. all types supported.
 bool function SetMapMarkerFrameworkIconType(ObjectReference mapMarker, string iconName) Global Native
 
 ; Get all map marker refs in game that have a custom icon added by Map Marker Framework
@@ -1410,7 +1597,7 @@ string[] Function FindUiMember(string menuName, string target, string memberName
 string[] function GetUiTargetMembers(string menuName, string target) Global Native
 
 ;This is the same as GetUiTargetMembers except it gets the type, current value and full target path of members. 
-;Example, start with "UI.GetUiTargetMembers("InventoryMenu", "_root.Menu_mc)"
+;Example, start with DbSkseFunctions.GetUiTargetMembers("InventoryMenu", "_root.Menu_mc)
 ;One string in the array will be "type[bool] value[true] member[_root.Menu_mc._visible]"
 string[] function GetUiTargetMembersData(string menuName, string target) Global Native
 
@@ -1438,6 +1625,14 @@ string function GetUITargetTypeAsString(string menuName, string target) Global N
 ;also see StringArrayToActionScriptArrayArg.
 string function GetUITargetValueAsString(string menuName, string target) Global Native
 
+;Returns [left, top, right, bottom] in the menu's _root coordinates.
+;If target is empty "": gets the visible area of the menuName root menu.
+;Returns an empty array if the menu isn't open, or the target isn't found or has nothing drawn in it.
+float[] function GetUITargetVisibleRect(string menuName, string target) Global Native
+
+;Screen resolution from SkyrimPrefs.ini [Display], [width, height] 
+float[] function GetScreenResolution() Global Native
+
 ; Invokes the ActionScript UI function at menuName / target with function params / args.
 ; The args string[] array should match the action script function's args / params from left to right.
 ; Arg types come from the strings themselves. "true" / "false" = bool type, numeric = number type (1, 2.2, ect...), otherwise it'll be a string type.
@@ -1453,6 +1648,9 @@ string function GetUITargetValueAsString(string menuName, string target) Global 
 ; args[1] = "true"
 ; DbSkseFunctions.InvokeUiTargetFunction("InventoryMenu", "_root.Menu_mc.AttemptEquip", args)
 bool function InvokeUiTargetFunction(string menuName, string target, string[] args)  Global Native
+
+; Same as InvokeUiTargetFunction but returns the flash actionscript functions return value as a string.
+string Function InvokeUiTargetFunctionWithReturn(string menuName, string target, string[] args) Global Native
 
 ;Sets the value of the menuName / target. Can set bool, number (int or float), string or arrays. 
 ;for more info on arrays see the StringArrayToActionScriptArrayArg function or the GetUITargetValueAsString function.
@@ -1500,6 +1698,9 @@ function TraceUiMenuTargetMembersData(string menu, string target, string asUserL
         EndWhile
     Endif
 EndFunction
+
+;swfPath is relative to Data/Interface, like the icon tags: "skyui/mapmarkerart.swf", "../MapMarkers/Resources/x.swf"
+string[] function GetUiSwfImagePaths(string swfPath, bool includeFrames = true, bool includeLabels = true) global native
 
 ;These animation Log functions log to 'info' level, so make sure [LOG] iMinLevel is 2 or less in Data/Skse/Plugins/DbSkseFunctions.ini
 ;Can view the log in C:/Users/YourUserName/Documents/My Games/Skyrim Special Edition/SKSE/DbSkseFunctions.log

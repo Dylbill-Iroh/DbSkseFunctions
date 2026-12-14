@@ -1,11 +1,14 @@
 #include <Windows.h>
 //#undef GetObject
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <array>
 #include <algorithm>
 #include <cmath>
 #include <string.h>
+#include <unordered_set>
 #include <wingdi.h>
 #include "GeneralFunctions.h"
 #include "RE/B/BGSKeyword.h"
@@ -227,6 +230,11 @@ namespace gfuncs {
 		});
 	}
 	
+	std::string ToLowerCase(std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	}
+	
 	std::string RemoveWhiteSpace(std::string s){ 
 		s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) {
 			return std::isspace(c);
@@ -235,29 +243,61 @@ namespace gfuncs {
 		return s;
 	}
 	
-	//remove all instances of toRemove sub string from s.
-	std::string RemoveSubStrings(std::string s, std::string toRemove){
-		if (toRemove.empty() || s.empty()){
-			return s;
-		}
+	// Replace instances of the SearchStr with the ReplaceStr in the TargetStr, returning new string.
+	// Default count = 0 which means replace all instances. Otherwise only replace the Count number.
+	// Example: 
+	// std::string MyString = "A Yes, B Yes, C Yes"
+	// std::string MyStringB = StringReplace(MyString, "Yes", "No")
+	// std::string MyStringC = StringReplace(MyString, "Yes", "No", 2)
+	// MyStringB == "A No, B No, C No"
+	// MyStringC == "A No, B No, C Yes"
+	std::string StringReplace(std::string targetStr, std::string searchStr, std::string replaceStr, int count, int startIndex){
+		if (searchStr.empty() || targetStr.empty()){
+			return targetStr;
+		} 
 		
-		auto length = toRemove.length();
+		ConvertToLowerCase(targetStr);
+		ConvertToLowerCase(searchStr);
 		
-		size_t pos = s.find(toRemove);
-		while (pos != std::string::npos) {
-			// Erase the substring starting at pos with the given length
-			s.erase(pos, length);
+		int C = 0;
+		int CAdd = 1;
+		if (count <= 0){
+			C = -1;
+			CAdd = 0;
+		} 
+		
+		auto i = targetStr.find(searchStr);
+		// int i = std::stringUtil.Find(TargetStr, SearchStr, StartIndex)
+		auto SL = searchStr.size();
+		auto SR = replaceStr.size();
+		
+		while (i != std::string::npos && C < count){
+			std::string strBegin = "";
 			
-			// Find the next occurrence from the beginning or current position
-			if (!s.empty()){
-				pos = s.find(toRemove); 
+			if (i > 0){
+				strBegin = targetStr.substr(0, i);
 			}
-			else {
-				break;
-			}
+			
+			// std::string strEnd = stringUtil.Substring(TargetStr, (i + SL))
+			std::string strEnd = targetStr.substr((i + SL));
+			
+			targetStr = strBegin + replaceStr + strEnd;
+			C += CAdd;
+			i += SR;
+			i = targetStr.find(searchStr);
 		}
 		
-		return s;
+		return targetStr;
+	}
+	
+	std::vector<std::string> StringReplaceInArray(std::vector<std::string> arr, std::string searchStr, std::string replaceStr, int count, int startIndex) {
+		auto size = arr.size();
+		std::vector<std::string> v = std::vector<std::string>(size);
+		for (size_t i = 0; i < size; i++){
+			v[i] = StringReplace(arr[i], searchStr, replaceStr, count, startIndex);
+		}
+		
+		return v;
 	}
 	
 	std::vector<std::string> SplitString(std::string s, std::string delim) {
@@ -299,6 +339,76 @@ namespace gfuncs {
 		sReturn = sReturn + arr.back();
 		
 		return sReturn;
+	}
+	
+// string Function JoinStringsClamped(String[] arr, string delim = " ", int startIndex = 0, int endIndex = -1) Global Native
+	std::string JoinStringsClamped(std::vector<std::string> arr, std::string delim, int startIndex, int endIndex){
+		if (arr.empty()){
+			return "";
+		}
+		
+		if (endIndex < 0 || endIndex >= arr.size()){
+			endIndex = arr.size() - 1;
+		}
+		
+		if (startIndex > endIndex){
+			return "";
+		}
+		
+		std::string sReturn = "";
+		int max = endIndex - 1; //no need to add delim after last entry
+		for (int i = startIndex; i < max; i++){
+			std::string s = arr[i];
+			sReturn = sReturn + s + delim;
+		}
+		
+		sReturn = sReturn + arr[endIndex];
+		
+		return sReturn;
+	}
+	
+	// True if s[0 .. index) ends with one of the strings in list (e.g. a space right before s[index]).
+	bool StringBeforeIndexEndsWithAny(std::string_view s, size_t index, const std::vector<std::string>& list) {
+		std::string_view before = s.substr(0, index);
+		for (const std::string& str : list) {
+			if (!str.empty() && before.ends_with(str)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	//add a string before capital letters in string s; E.G "MyStringValue" becomes "My String Value" if toAdd == " "
+	std::string AddStringBeforeCapsInString(std::string s, std::string toAdd, std::vector<std::string> ignoredStringsList){
+		if (toAdd.empty()){
+			return s;
+		}
+		
+		//if ignoredStringsList doesn't contain toAdd, add it to the list.
+		if (std::find(ignoredStringsList.begin(), ignoredStringsList.end(), toAdd) == ignoredStringsList.end()){
+			ignoredStringsList.push_back(toAdd);
+		}
+		
+		std::uint32_t toAddSize = toAdd.size();
+		bool previousCharWasUpper = false;
+		
+		for(std::uint32_t i = 1; i < s.size(); i++){
+			auto c = s[i];
+			if (std::isupper(static_cast<unsigned char>(c))){
+				if (!previousCharWasUpper && !StringBeforeIndexEndsWithAny(s, i, ignoredStringsList)){
+					s.insert(i, toAdd);
+					i += toAddSize;
+				}
+				//only add strings before capitals if the previous char was not a capital.
+				// that way "DirectionNW" becomes "Direction NW" instead of "Direction N W"
+				previousCharWasUpper = true; 
+			}
+			else {
+				previousCharWasUpper = false;
+			}
+		}
+		
+		return s;
 	}
 	
 	bool StringToBool(std::string s){
@@ -1795,7 +1905,27 @@ namespace gfuncs {
             RE::SendUIMessage::SendInventoryUpdateMessage(player, nullptr);
         }
     }
-
+	
+	void RefreshMapMenu() {
+		auto* ui = RE::UI::GetSingleton();
+		if (!ui) {
+            logger::error("ui* not found");
+            return;
+        }
+		
+		if (!ui->IsMenuOpen(RE::MapMenu::MENU_NAME)) {
+			return;
+		}
+		
+		auto* queue = RE::UIMessageQueue::GetSingleton();
+		if (!queue) {
+            logger::error("queue* not found");
+            return;
+        }
+	
+		queue->AddMessage(RE::MapMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kUpdate, nullptr);
+	}
+	
     bool IsRefActivatedMenu(RE::BSFixedString menu) {
         if (menu == RE::DialogueMenu::MENU_NAME) { return true; }
         if (menu == RE::LockpickingMenu::MENU_NAME) { return true; }
@@ -2685,6 +2815,28 @@ namespace gfuncs {
 
         for (int i = 0; i < max; i++) {
             skyrimVm->SendAndRelayEvent(handles[i], &sEvent, args, nullptr);
+        }
+
+        delete args; //args is created using makeFunctionArguments. Delete as it's no longer needed.
+    }
+	
+    void SendEvents(std::unordered_set<RE::VMHandle> handles, RE::BSFixedString& sEvent, RE::BSScript::IFunctionArguments* args) {
+        int max = handles.size();
+
+		auto* skyrimVm = RE::SkyrimVM::GetSingleton();
+        if (max == 0) {
+        	delete args; //args is created using makeFunctionArguments. Delete as it's no longer needed.
+            return;
+        }
+
+        if (!skyrimVm) {
+            logger::error("skyrimVm* not found");
+        	delete args; //args is created using makeFunctionArguments. Delete as it's no longer needed.
+            return;
+        }
+
+        for(auto handle : handles){
+            skyrimVm->SendAndRelayEvent(handle, &sEvent, args, nullptr);
         }
 
         delete args; //args is created using makeFunctionArguments. Delete as it's no longer needed.

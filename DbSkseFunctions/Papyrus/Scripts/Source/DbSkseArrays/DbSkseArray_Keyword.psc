@@ -100,7 +100,12 @@ Keyword[] Function SortByIndexes(Keyword[] arr, int[] indexes) Global Native
 int[] Function GetChangedIndexes(Keyword[] preChangedArr, Keyword[] posChangedArr) Global Native 
 
 ; Filter arr by indexes and return new array. See DbSkseArray_Form.GetChangedIndexes for more info.
-Keyword[] Function ChangeByIndexes(Keyword[] arr, int[] indexes) Global Native 
+Keyword[] Function ChangeByIndexes(Keyword[] arr, int[] indexes) Global Native
+
+; if foundIn == false, returns a new array that contains the elements of arr_B not found in arr_A.
+; If foundIn == true, returns a new array that contains the elements of arr_B that are found in arr_A.
+; The return array can contain duplicates. Use RemoveDuplicates after for a unique array.
+Keyword[] Function GetFoundElements(Keyword[] arr_A, Keyword[] arr_B, bool foundIn = true) Global Native
 
 ;  ArrayAs functions, returns a new array where each element of the passed in array is cast as the return type. 
 ;  If removeNoneArrElements, any none entry in the passed in array is removed from the return array. 
@@ -110,4 +115,4 @@ Keyword[] Function ChangeByIndexes(Keyword[] arr, int[] indexes) Global Native
 ;  Make sure the new function names contain ArrayAs.
 
 ;  Cast all Keyword array elements to Form and return new array.
-Form[] Function ArrayAsForm(Keyword[] arr, bool removeNoneArrElements = true, bool removeFailedToConvertElements = true) Global Native
+Form[] Function ArrayAsForm(Keyword[] arr, bool removeNoneArrElements = false, bool removeFailedToConvertElements = false) Global Native

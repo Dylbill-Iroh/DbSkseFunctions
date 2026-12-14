@@ -100,7 +100,12 @@ Alias[] Function SortByIndexes(Alias[] arr, int[] indexes) Global Native
 int[] Function GetChangedIndexes(Alias[] preChangedArr, Alias[] posChangedArr) Global Native 
 
 ; Filter arr by indexes and return new array. See DbSkseArray_Form.GetChangedIndexes for more info.
-Alias[] Function ChangeByIndexes(Alias[] arr, int[] indexes) Global Native 
+Alias[] Function ChangeByIndexes(Alias[] arr, int[] indexes) Global Native
+
+; if foundIn == false, returns a new array that contains the elements of arr_B not found in arr_A.
+; If foundIn == true, returns a new array that contains the elements of arr_B that are found in arr_A.
+; The return array can contain duplicates. Use RemoveDuplicates after for a unique array.
+Alias[] Function GetFoundElements(Alias[] arr_A, Alias[] arr_B, bool foundIn = true) Global Native
 
 ;  ArrayAs functions, returns a new array where each element of the passed in array is cast as the return type. 
 ;  If removeNoneArrElements, any none entry in the passed in array is removed from the return array. 
@@ -110,4 +115,4 @@ Alias[] Function ChangeByIndexes(Alias[] arr, int[] indexes) Global Native
 ;  Make sure the new function names contain ArrayAs.
 
 ;  Cast all Alias array elements to ReferenceAlias and return new array.
-ReferenceAlias[] Function ArrayAsRefAlias(Alias[] arr, bool removeNoneArrElements = true, bool removeFailedToConvertElements = true) Global Native
+ReferenceAlias[] Function ArrayAsRefAlias(Alias[] arr, bool removeNoneArrElements = false, bool removeFailedToConvertElements = false) Global Native

@@ -1,10 +1,12 @@
 #include "MapMarker.h"
 #include "GeneralFunctions.h"
+#include "RE/E/ExtraMapMarker.h"
 #include "RE/E/ExtraTeleport.h"
 #include "RE/L/LocalMapCamera.h"
 #include "RE/N/NiPoint3.h"
 #include "RE/T/TESFullName.h"
 #include "RE/T/TypeTraits.h"
+#include "SKSE/Logger.h"
 #include "UIGfx.h"
 #include "RE/B/BSCoreTypes.h"
 #include "RE/B/BSPointerHandle.h"
@@ -21,6 +23,30 @@
 #include <cstddef>
 #include <format>
 #include <json/json.h>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+bool IsMapMarkerCpp(RE::TESObjectREFR* mapMarker) {
+    if (!gfuncs::IsFormValid(mapMarker)) {
+        // logger::warn("IsMapMarker: mapMarker doesn't exist");
+        return false;
+    }
+
+    auto* mapMarkerData = mapMarker->extraList.GetByType<RE::ExtraMapMarker>();
+
+    if (!mapMarkerData) {
+        // logger::debug("map marker list not found for {}", gfuncs::GetFormDataString(mapMarker));
+        return false;
+    }
+
+    if (!mapMarkerData->mapData) {
+        // logger::debug("mapData not found for {}", gfuncs::GetFormDataString(mapMarker));
+        return false;
+    }
+
+    return true;
+}
 
 bool IsMapMarker(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker) {
     logger::trace("function called");
@@ -33,12 +59,12 @@ bool IsMapMarker(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker) {
     auto* mapMarkerData = mapMarker->extraList.GetByType<RE::ExtraMapMarker>();
 
     if (!mapMarkerData) {
-        logger::debug("map marker list not found.");
+        logger::debug("map marker list not found for {}", gfuncs::GetFormDataString(mapMarker));
         return false;
     }
 
     if (!mapMarkerData->mapData) {
-        logger::debug("mapData not found.");
+        logger::debug("mapData not found for {}", gfuncs::GetFormDataString(mapMarker));
         return false;
     }
 
@@ -124,7 +150,7 @@ bool IsRefVisibleOnLocalMap(RE::StaticFunctionTag*, RE::TESObjectREFR* ref) {
 		}
 	}
 
-	logger::debug("markers size[{}]", size);
+	logger::trace("markers size[{}]", size);
 	
 	if (size == 0 || !markers) {
 		return false;   // local markers not found
@@ -194,7 +220,7 @@ std::vector<RE::TESObjectREFR*> GetRefsVisibleOnTheLocalMap(RE::StaticFunctionTa
 		}
 	}
 
-	logger::debug("markers size[{}]", size);
+	logger::trace("markers size[{}]", size);
 	
 	if (size == 0 || !markers) {
 		return refs;   // local markers not found
@@ -807,24 +833,26 @@ bool SetCellOrWorldSpaceOriginForRef(RE::StaticFunctionTag*, RE::TESObjectREFR* 
             if (gfuncs::IsFormValid(newOriginWorld)) {
                 RE::TESWorldSpace* currentWorld = player->GetWorldspace();
                 if (gfuncs::IsFormValid(currentWorld)) {
-                    if (newOriginWorld == currentWorld) {
-                        auto* mapMarkers = GetPlayerMapMarkers();
-                        if (mapMarkers) {
-                            //logger::critical("currentMapMarkers size is {}", mapMarkers->size());
+					bool inSameWorldSpace = (newOriginWorld == currentWorld);
+					auto* mapMarkers = GetPlayerMapMarkers();
+					if (mapMarkers) {
+						//logger::info("currentMapMarkers size is {}", mapMarkers->size());
 
-                            auto refHandle = ref->GetHandle();
-                            if (!gfuncs::IsObjectInBSTArray(mapMarkers, refHandle)) {
-                                //logger::critical("adding ref to currentMapMarkers");
-                                mapMarkers->push_back(refHandle);
-                            }
-                            else {
-                                //logger::critical("ref already in currentMapMarkers");
-                            }
-                        }
-                        else {
-                            //logger::critical("currentMapMarkers not found");
-                        }
-                    }
+						auto refHandle = ref->GetHandle();
+						auto it = std::find(mapMarkers->begin(), mapMarkers->end(), refHandle);
+						bool handleInMapMarkers = it != mapMarkers->end();
+						
+						if (!handleInMapMarkers && inSameWorldSpace) {
+							//logger::info("adding ref to currentMapMarkers");
+							mapMarkers->push_back(refHandle);
+						}
+						else if (handleInMapMarkers && !inSameWorldSpace){
+							mapMarkers->erase(it);
+						}
+					}
+					else {
+						//logger::info("currentMapMarkers not found");
+					}
                 }
             }
         }
@@ -862,7 +890,6 @@ bool SetMapMarkerName(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, std:
     const char* cName = name.data();
     mapMarkerData->mapData->locationName.fullName = cName;
     logger::trace("New map marker name = {}", mapMarkerData->mapData->locationName.GetFullName());
-
     return true;
 }
 
@@ -914,7 +941,6 @@ bool SetMapMarkerIconType(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, 
     }
 
     mapMarkerData->mapData->type = static_cast<RE::MARKER_TYPE>(iconType);
-
     return true;
 }
 
@@ -967,7 +993,10 @@ namespace mmf {
 	static_assert(sizeof(Interface) == 0x28);
 
 	constexpr std::uint32_t kInterfaceMessage = 0;      // MMF::kMapMarkerInterface
-	constexpr int kFirstPossibleCustomIcon = 67;         // MMF asserts the HUD has at least 67 built-in icons
+	// The lowest type a custom MMF icon can have. Not necessarily the first custom type: that's IconTable::base,
+	// the number of built-in icons in the loaded HUD, which is 67 in vanilla and more with some HUD mods.
+	// MMF asserts the HUD has at least 67, so this is safe to use as a lower bound.
+	constexpr int kFirstPossibleCustomIcon = 67;
 
 	std::atomic<const Interface*> intfc{ nullptr };
 
@@ -999,27 +1028,39 @@ namespace mmf {
 	// "iconDefinitions" that has a "name" and a "source" object becomes a custom icon, numbered 0, 1, 2... across
 	// all the files. When the HUD loads, MMF adds those icons after the HUD's built-in ones, so
 	// icon type = base + number, where base is the number of built-in icons (67+, more with modded HUDs).
+	// Entries with an "index" and a "source" replace the art of that vanilla icon type instead.
 	//
-	// So: read the same files in the same order to get the names and numbers, then find base.
+	// So: read the same files in the same order to get the names, numbers and art, then find base.
 	// ---------------------------------------------------------------------------------------------------------
+
+	// Where an icon's art is: an exported symbol in a .swf. Used to show the icon outside the map (E.G list menus).
+	struct IconSource {
+		std::string path;         // the .swf, relative to Data/Interface, "/" separators
+		std::string exportName;   // the exported symbol in it
+	};
 
 	struct IconDef {
 		std::string name;
 		std::string configFile;   // e.g. "MapMarkers\\Skyrim.json"
+		IconSource  source;
 	};
 
 	struct IconTable {
 		std::unordered_map<std::string, int> typeByLowerName;
 		std::unordered_map<int, std::string> nameByType;
-		std::vector<std::string>             names;      // in icon type order, no duplicates
-		int                                  base = 0;
+		std::unordered_map<int, IconSource>  sourceByType;   // custom icons, and vanilla icons an MMF config replaced
+		std::vector<std::string>             names;      // one per name, in icon type order
+		std::vector<int>                     types;      // the type for each entry in names (same order and length)
+		int                                  base = 0;   // first custom type
+		int                                  count = 0;  // custom types are base to base + count - 1
 	};
 
-	std::mutex           tableMutex;
-	IconTable            table;
-	bool                 tableBuilt = false;
-	std::vector<IconDef> iconDefs;
-	bool                 iconDefsLoaded = false;
+	std::mutex                          tableMutex;
+	IconTable                           table;
+	bool                                tableBuilt = false;
+	std::vector<IconDef>                iconDefs;
+	std::unordered_map<int, IconSource> vanillaSources;   // vanilla icon type -> replacement art from MMF configs
+	bool                                iconDefsLoaded = false;
 
 	// Reads a file through the game's file system, so loose files and BSA contents both work.
 	std::string ReadGameFile(const std::string& path) {
@@ -1038,9 +1079,127 @@ namespace mmf {
 		return text;
 	}
 
-	// The custom icons MMF imports, in MMF's numbering order.
+	// Does the file exist in Data (loose or in a .bsa)?
+	bool GameFileExists(const std::string& path) {
+		RE::BSResourceNiBinaryStream stream(path);
+		return stream.good() && stream.stream;
+	}
+
+	// MMF's default resource .swf, for "source" objects without a "path" (CoMAP's core icons are all like that):
+	// [Resources] sResourceFile in Data\SKSE\Plugins\MapMarkerFramework.ini, relative to Data\MapMarkers,
+	// E.G "Resources\comapresources.swf". "" if not set.
+	std::string GetDefaultResourceFile() {
+		static std::string resourceFile;
+		static bool read = false;
+		if (read) {
+			return resourceFile;
+		}
+		read = true;
+
+		std::ifstream in("Data/SKSE/Plugins/MapMarkerFramework.ini");
+		std::string line;
+		bool inResources = false;
+		while (std::getline(in, line)) {
+			auto start = line.find_first_not_of(" \t");
+			if (start == std::string::npos || line[start] == ';' || line[start] == '#') {
+				continue;
+			}
+			line = line.substr(start);
+			if (line[0] == '[') {
+				std::string section = line.substr(1, line.find(']') - 1);
+				gfuncs::ConvertToLowerCase(section);
+				inResources = (section == "resources");
+				continue;
+			}
+			if (!inResources) {
+				continue;
+			}
+			auto equals = line.find('=');
+			if (equals == std::string::npos) {
+				continue;
+			}
+			std::string key = line.substr(0, equals);
+			key.erase(key.find_last_not_of(" \t") + 1);
+			gfuncs::ConvertToLowerCase(key);
+			if (key == "sresourcefile") {
+				std::string value = line.substr(equals + 1);
+				auto valueStart = value.find_first_not_of(" \t\"");
+				auto valueEnd = value.find_last_not_of(" \t\r\"");
+				resourceFile = valueStart == std::string::npos ? "" : value.substr(valueStart, valueEnd - valueStart + 1);
+			}
+		}
+		logger::info("MMF icon catalog: default resource file [{}]", resourceFile);
+		return resourceFile;
+	}
+
+	// An MMF "source" object -> IconSource:
+	//     "source": { "path": "resources\\mymarkerart.swf", "exportNames": ["Discovered", "Undiscovered"] }
+	// exportNames[0] is the discovered icon. The path is turned into a path from Data/Interface (what loadMovie in a menu
+	// wants), with "/" separators. MMF's paths are relative to Data\MapMarkers (CoMAP: "Resources\x.swf" is
+	// Data\MapMarkers\Resources\x.swf), but Interface\<path> and Data\<path> are looked for too. Cached by path.
+	IconSource ReadSource(const Json::Value& source) {
+		static std::unordered_map<std::string, std::string> resolvedPaths;   // MMF path -> path from Interface, "" = not found
+
+		IconSource result;
+		if (!source.isObject()) {
+			return result;
+		}
+
+		const Json::Value& exportNames = source["exportNames"];
+		if (exportNames.isArray() && exportNames.size() > 0 && exportNames[0].isString()) {
+			result.exportName = exportNames[0].asString();
+		}
+		else if (source["exportName"].isString()) {
+			result.exportName = source["exportName"].asString();
+		}
+
+		// no "path": MMF's default resource file (MapMarkerFramework.ini), relative to Data\MapMarkers like the others
+		std::string path = source["path"].isString() ? source["path"].asString() : GetDefaultResourceFile();
+		if (path.empty()) {
+			return result;
+		}
+		std::replace(path.begin(), path.end(), '\\', '/');
+		std::string lower = path;
+		gfuncs::ConvertToLowerCase(lower);
+		if (lower.starts_with("data/")) {
+			path = path.substr(5);
+			lower = lower.substr(5);
+		}
+
+		auto cached = resolvedPaths.find(lower);
+		if (cached != resolvedPaths.end()) {
+			result.path = cached->second;
+			return result;
+		}
+
+		std::string resolved;
+		if (lower.starts_with("interface/")) {
+			resolved = path.substr(10);   // already from Data
+		}
+		else if (GameFileExists("MapMarkers/" + path)) {
+			resolved = "../MapMarkers/" + path;   // where MMF's paths are relative to
+		}
+		else if (GameFileExists("Interface/" + path)) {
+			resolved = path;
+		}
+		else if (GameFileExists(path)) {
+			resolved = "../" + path;   // from Data
+		}
+		else {
+			logger::warn("MMF icon catalog: icon art [{}] not found in Data\\MapMarkers, Data\\Interface or Data", path);
+		}
+		if (!resolved.empty()) {
+			logger::info("MMF icon catalog: icon art [{}] -> [{}] (from Data\\Interface)", path, resolved);
+		}
+		resolvedPaths[lower] = resolved;
+		result.path = resolved;
+		return result;
+	}
+
+	// The custom icons MMF imports, in MMF's numbering order. Also fills vanillaSources.
 	std::vector<IconDef> LoadIconDefs() {
 		std::vector<IconDef> defs;
+		vanillaSources.clear();
 
 		auto* dataHandler = RE::TESDataHandler::GetSingleton();
 		if (!dataHandler) {
@@ -1086,10 +1245,18 @@ namespace mmf {
 				if (!def.isObject()) {
 					continue;
 				}
-				// MMF only counts entries with a name and a source object. Entries with just an "index"
-				// change a vanilla icon and don't add a new one.
 				const Json::Value& name = def["name"];
 				const Json::Value& source = def["source"];
+
+				// "index" + "source": new art for a vanilla icon type, not a new icon. Later configs win, like MMF.
+				if (def["index"].isNumeric() && source.isObject()) {
+					IconSource vanillaSource = ReadSource(source);
+					if (!vanillaSource.path.empty() && !vanillaSource.exportName.empty()) {
+						vanillaSources[def["index"].asInt()] = vanillaSource;
+					}
+				}
+
+				// MMF only counts entries with a name and a source object as new icons.
 				if (!name.isString() || !source.isObject()) {
 					continue;
 				}
@@ -1097,11 +1264,12 @@ namespace mmf {
 				if (nameStr.empty()) {
 					continue;
 				}
-				defs.push_back({ nameStr, configFile });
+				defs.push_back({ nameStr, configFile, ReadSource(source) });
 			}
 		}
 
-		logger::info("MMF icon catalog: {} custom icons defined in Data\\MapMarkers", defs.size());
+		logger::info("MMF icon catalog: {} custom icons and {} vanilla icon replacements defined in Data\\MapMarkers",
+			defs.size(), vanillaSources.size());
 		return defs;
 	}
 
@@ -1197,8 +1365,14 @@ namespace mmf {
 			iconDefs = LoadIconDefs();
 			iconDefsLoaded = true;
 		}
+
+		// vanilla icon replacements don't need base
+		for (auto& [index, source] : vanillaSources) {
+			out.sourceByType[index] = source;
+		}
+
 		if (iconDefs.empty()) {
-			return true;   // nothing to find
+			return true;   // no custom icons to find
 		}
 
 		// MMF keeps the last definition's number for a duplicate name.
@@ -1211,16 +1385,20 @@ namespace mmf {
 		int hudBase = GetBaseFromHud(static_cast<int>(iconDefs.size()));
 		if (refBase && hudBase && refBase != hudBase) {
 			logger::warn("MMF icon catalog: base icon type from map markers ({}) and from the HUD ({}) differ, using {}",
-				refBase, hudBase, refBase);
+				refBase, hudBase, hudBase);
 		}
-		int base = refBase ? refBase : hudBase;
+		// Prefer the HUD: it's MMF's own layout. Map markers can have had their icon changed by scripts and saves.
+		// Markers are the fallback for when a HUD mod (e.g. Infinity UI) replaced the compass marker resource.
+		int base = hudBase ? hudBase : refBase;
 		if (!base) {
 			return false;   // MMF hasn't added its icons yet (it does when the HUD loads). Try again next time.
 		}
 
 		out.base = base;
+		out.count = static_cast<int>(iconDefs.size());
 		for (int i = 0; i < static_cast<int>(iconDefs.size()); i++) {
 			out.nameByType[base + i] = iconDefs[i].name;
+			out.sourceByType[base + i] = iconDefs[i].source;
 		}
 		for (auto& [name, index] : indexByName) {
 			std::string lower = name;
@@ -1232,11 +1410,12 @@ namespace mmf {
 			gfuncs::ConvertToLowerCase(lower);
 			if (out.typeByLowerName[lower] == base + i) {
 				out.names.push_back(iconDefs[i].name);
+				out.types.push_back(base + i);
 			}
 		}
 
 		logger::info("MMF icon catalog: {} icons, types {} to {} (base from {})", out.names.size(), base,
-			base + static_cast<int>(iconDefs.size()) - 1, refBase ? "map markers" : "HUD");
+			base + static_cast<int>(iconDefs.size()) - 1, hudBase ? "HUD" : "map markers");
 		return true;
 	}
 
@@ -1281,6 +1460,10 @@ bool IsMapMarkerFrameworkInstalled(RE::StaticFunctionTag*) {
 	return mmf::intfc.load() != nullptr;
 }
 
+int GetNumOfMapMarkerFrameworkIcons(RE::StaticFunctionTag*) {
+	return mmf::GetIconTable().types.size();
+}
+
 std::string GetMapMarkerFrameworkIconTypeName(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker) {
 	int type = GetMapMarkerIconType(nullptr, mapMarker);
 	return type < 0 ? "" : mmf::GetIconName(type);
@@ -1292,6 +1475,11 @@ std::vector<std::string> GetMapMarkerFrameworkIconTypeNames(RE::StaticFunctionTa
 
 int GetMapMarkerFrameworkIconType(RE::StaticFunctionTag*, std::string iconName) {
 	return iconName.empty() ? -1 : mmf::GetIconType(iconName);
+}
+
+// The icon types of GetMapMarkerFrameworkIconTypeNames, in the same order: types[i] is the type of names[i].
+std::vector<int> GetMapMarkerFrameworkIconTypes(RE::StaticFunctionTag*) {
+	return mmf::GetIconTable().types;
 }
 
 bool SetMapMarkerFrameworkIconType(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, std::string iconName) {
@@ -1535,6 +1723,31 @@ bool SetMapMarkerFrameworkIconType(RE::StaticFunctionTag*, RE::TESObjectREFR* ma
     return allMapMarkers;
 }
 
+std::string GetMapMarkerIconTypeStringCpp(RE::TESObjectREFR* mapMarker, bool checkIsValid = false) {
+	if (checkIsValid){
+		if (!gfuncs::IsFormValid(mapMarker)) {
+			// logger::warn("GetMapMarkerIconType: mapMarker doesn't exist");
+			return "";
+		}
+	}
+
+    auto* mapMarkerData = mapMarker->extraList.GetByType<RE::ExtraMapMarker>();
+
+    if (!mapMarkerData) {
+        // logger::warn("GetMapMarkerIconType Warning, map marker list not found.");
+        return "";
+    }
+
+    if (!mapMarkerData->mapData) {
+        // logger::warn("GetMapMarkerIconType Warning, mapData not found.");
+        return "";
+    }
+
+	auto type = mapMarkerData->mapData->type.get();
+	std::string s = static_cast<std::string>(magic_enum::enum_name(type));
+	return !s.empty() ? s : mmf::GetIconName(static_cast<int>(type));   // MMF custom icon
+} 
+
 std::string GetMapMarkerIconTypeString(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker) {
     logger::trace("Getting Map Marker Type");
     if (!gfuncs::IsFormValid(mapMarker)) {
@@ -1558,6 +1771,66 @@ std::string GetMapMarkerIconTypeString(RE::StaticFunctionTag*, RE::TESObjectREFR
 	std::string s = static_cast<std::string>(magic_enum::enum_name(type));
 	return !s.empty() ? s : mmf::GetIconName(static_cast<int>(type));   // MMF custom icon
 } 
+
+std::vector<std::string> GetMapMarkerIconTypeStrings(RE::StaticFunctionTag*, std::vector<RE::TESObjectREFR*> mapMarkers) {
+	std::vector<std::string> v;
+	if (mapMarkers.size() == 0){
+		return v;
+	}
+	
+    for (auto* marker : mapMarkers){
+		v.push_back(GetMapMarkerIconTypeString(nullptr, marker));
+	}
+	
+	return v;
+} 
+
+std::string GetMapMarkerIconTypeStringInt(RE::StaticFunctionTag*, int iconType){
+	RE::MARKER_TYPE type = static_cast<RE::MARKER_TYPE>(iconType);
+	std::string s = static_cast<std::string>(magic_enum::enum_name(type));
+	return !s.empty() ? s : mmf::GetIconName(static_cast<int>(type));   // MMF custom icon
+}
+
+std::vector<std::string> GetMapMarkerIconTypeStringInts(RE::StaticFunctionTag*, std::vector<int> iconTypes){
+	std::vector<std::string> v; 
+	for (int type : iconTypes){
+		v.push_back(GetMapMarkerIconTypeStringInt(nullptr, type));
+	}
+	
+	return v;
+}
+
+int GetMapMarkerIconTypeInt(RE::StaticFunctionTag*, std::string iconString){
+	auto result = magic_enum::enum_cast<RE::MARKER_TYPE>(iconString, magic_enum::case_insensitive);
+	if (result){
+		return static_cast<int>(result.value());
+	}
+	
+	return iconString.empty() ? -1 : mmf::GetIconType(iconString);
+}
+
+std::vector<int> GetMapMarkerIconTypeInts(RE::StaticFunctionTag*, std::vector<std::string> iconStrings){
+	std::vector<int> v;
+	if (iconStrings.size() == 0){
+		return v;
+	}
+	
+	for (std::string icon : iconStrings){
+		v.push_back(GetMapMarkerIconTypeInt(nullptr, icon));
+	}
+	
+	return v;
+}
+
+bool SetMapMarkerIconTypeString(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, std::string iconString){
+	int iType = GetMapMarkerIconTypeInt(nullptr, iconString);
+	if (iType == -1){
+		return false;
+	}
+	
+	return SetMapMarkerIconType(nullptr, mapMarker, iType);
+}
+
 
 struct MapMarkerSortEntry {
 	RE::TESObjectREFR* ref = nullptr;
@@ -2000,7 +2273,871 @@ bool DestroyMapMarker(RE::StaticFunctionTag*, RE::TESObjectREFR* objRef) {
     return objRef->extraList.RemoveByType(RE::ExtraDataType::kMapMarker); ;
 } 
 
-void LogMapMarkerRefs(RE::StaticFunctionTag*, std::vector<RE::TESObjectREFR*> mapMarkers){
+// colors ================================================================================================================================================
+// Map marker icon colors for the world map.
+//
+// How the map menu shows markers (map.swf, Map/MapMenu.as):
+//   - the game fills MapMenu.MarkerData and calls SetNumMarkers / CreateMarkers, which attaches one clip per marker:
+//     MarkerContainer["Marker" + i]   (SkyUI's map.swf: _markerContainer, same clip names)
+//   - i is the marker's index in the C++ MapMenu::mapMarkers array, so the ref <-> clip match comes from there.
+//   - CreateMarkers makes 10 clips per frame, and the list is rebuilt when another menu closes on top of the map.
+//
+// So colors are applied from a MapMenu::AdvanceMovie hook: every few frames, once the markers are created, each colored
+// ref's clip gets a Color.setTransform. The clip remembers the color it has (_dbIconColor), so nothing is redone
+// unless the clip was recreated or the color changed.
+//
+// The HUD compass is handled further down (ApplyCompassColors).
+//
+// Colors are kept in memory only (not in the save). Set them again on game load, like names and icons.
+
+namespace MapMarkerColors {
+	struct IconColor {
+		std::uint32_t rgb = 0;   // 0xRRGGBB
+		int           mode = 0;  // 0 = tint (multiplies the icon's colors, keeps its shading), 1 = solid (one flat color)
+
+		// rgb + mode in one number, stored on the clip, so a mode change counts as a change too
+		double Value() const { return static_cast<double>(rgb) + mode * 16777216.0; }
+	};
+
+	std::mutex colorsMutex;
+	std::optional<IconColor> defaultColor; // used by map markers that have no ref or icon type color
+	std::unordered_map<RE::FormID, IconColor> colors; // ref FormID -> color
+	
+	struct TypeColor {
+		std::string iconType;   // as passed in, E.G "kCity", used to look up the type
+		IconColor   color;
+	};
+	std::unordered_map<std::string, TypeColor>   typeColors;   // lower case icon type string -> color
+	std::atomic<std::uint32_t>                   colorsRevision{ 1 };   // +1 on every change; the map and the compass each keep the last one they used
+
+	constexpr int kFramesBetweenChecks = 10;
+	constexpr const char* kAppliedMember = "_dbIconColor";
+	constexpr const char* kContainerMember = "_dbIconColorsSet";   // on the map's marker container, to notice a rebuild
+
+	struct ColorsCopy {
+		std::unordered_map<RE::FormID, IconColor> refs;
+		std::unordered_map<int, IconColor>        types;      // icon type int -> color
+		std::optional<IconColor>                  fallback;   // the default color
+
+		bool empty() const { return refs.empty() && types.empty() && !fallback; }
+
+		// isLocationMarker: the entry is a map marker with an icon type, not a quest target, door or player marker.
+		// Only those get the default color.
+		const IconColor* Find(RE::FormID id, int type, bool isLocationMarker) const {
+			if (auto it = refs.find(id); it != refs.end()) {
+				return &it->second;
+			}
+			if (auto it = types.find(type); it != types.end()) {
+				return &it->second;
+			}
+			if (isLocationMarker && fallback) {
+				return &*fallback;
+			}
+			return nullptr;
+		}
+	};
+
+	// Copies the colors and turns the icon type strings into ints. Done at apply time, not when the color is set,
+	// because MMF icon types aren't known until the HUD has loaded.
+	ColorsCopy GetColors() {
+		ColorsCopy copy;
+		std::unordered_map<std::string, TypeColor> typeStrings;
+		colorsMutex.lock();
+		copy.refs = colors;
+		copy.fallback = defaultColor;
+		typeStrings = typeColors;
+		colorsMutex.unlock();
+
+		// uses the string as it was passed in: the vanilla type names ("kCity") may only match with their own case
+		for (auto& [lowerType, typeColor] : typeStrings) {
+			int type = GetMapMarkerIconTypeInt(nullptr, typeColor.iconType);
+			if (type >= 0) {
+				copy.types[type] = typeColor.color;
+			}
+			// logger::debug("map marker icon colors: icon type [{}] = {}, color {:06X}", typeColor.iconType, type, typeColor.color.rgb);
+		}
+		return copy;
+	}
+
+	// ---- Flash helpers ----
+
+	// MapMenu's runtime data moved in VR; mapMarkers and mapMovie are in both versions.
+	bool GetMapData(RE::MapMenu* menu, RE::BSTArray<RE::MapMenuMarker>*& markers, RE::GFxValue*& mapMovie) {
+		if (REL::Module::IsVR()) {
+			auto* data = menu->GetVRRuntimeData2();
+			if (!data) {
+				return false;
+			}
+			markers = &data->mapMarkers;
+			mapMovie = &data->mapMovie;
+		}
+		else {
+			auto* data = menu->GetRuntimeData2();
+			if (!data) {
+				return false;
+			}
+			markers = &data->mapMarkers;
+			mapMovie = &data->mapMovie;
+		}
+		return mapMovie->IsObject();
+	}
+
+	bool GetMarkerContainer(RE::GFxValue& mapMovie, RE::GFxValue& container) {
+		if (mapMovie.GetMember("MarkerContainer", &container) && container.IsDisplayObject()) {
+			return true;   // vanilla map.swf
+		}
+		return mapMovie.GetMember("_markerContainer", &container) && container.IsDisplayObject();   // SkyUI map.swf
+	}
+
+	// The icon part of the marker clip, so the name label isn't colored. Falls back to the whole marker clip.
+	RE::GFxValue GetIconClip(RE::GFxValue& markerClip) {
+		RE::GFxValue icon;
+		if (markerClip.GetMember("IconClip", &icon) && icon.IsDisplayObject()) {
+			return icon;
+		}
+		return markerClip;
+	}
+
+	// Color.setTransform on the clip. color == nullptr puts it back to normal.
+	void SetClipColor(RE::GFxMovieView* movie, RE::GFxValue& clip, const IconColor* color) {
+		RE::GFxValue colorObj;
+		movie->CreateObject(&colorObj, "Color", &clip, 1);
+		if (!colorObj.IsObject()) {
+			return;
+		}
+
+		double r = 100, g = 100, b = 100;   // multiply, in percent
+		double rb = 0, gb = 0, bb = 0;      // offset, 0 - 255
+		if (color) {
+			double red = (color->rgb >> 16) & 0xFF;
+			double green = (color->rgb >> 8) & 0xFF;
+			double blue = color->rgb & 0xFF;
+			if (color->mode == 1) {
+				r = g = b = 0;
+				rb = red;
+				gb = green;
+				bb = blue;
+			}
+			else {
+				r = red * 100.0 / 255.0;
+				g = green * 100.0 / 255.0;
+				b = blue * 100.0 / 255.0;
+			}
+		}
+
+		RE::GFxValue transform;
+		movie->CreateObject(&transform);
+		transform.SetMember("ra", r);
+		transform.SetMember("ga", g);
+		transform.SetMember("ba", b);
+		transform.SetMember("aa", 100.0);
+		transform.SetMember("rb", rb);
+		transform.SetMember("gb", gb);
+		transform.SetMember("bb", bb);
+		transform.SetMember("ab", 0.0);
+		colorObj.Invoke("setTransform", nullptr, &transform, 1);
+
+		if (color) {
+			clip.SetMember(kAppliedMember, color->Value());
+		}
+		else {
+			clip.DeleteMember(kAppliedMember);
+		}
+	}
+
+	// ---- world map ----
+
+	// Marker clip index -> color value it has, for the current marker clips. Only used on the UI thread.
+	std::unordered_map<std::uint32_t, double> mapAppliedByIndex;
+
+	// Returns false if the markers are still being created, so it's tried again next frame.
+	// force: go through all markers (colors changed). Without it, only a rebuilt marker list is colored.
+	bool ApplyColors(RE::MapMenu* mapMenu, bool force) {
+		RE::BSTArray<RE::MapMenuMarker>* markers = nullptr;
+		RE::GFxValue* mapMovie = nullptr;
+		if (!mapMenu->uiMovie || !GetMapData(mapMenu, markers, mapMovie)) {
+			return true;
+		}
+
+		// wait until all marker clips exist
+		RE::GFxValue creating;
+		if (mapMovie->Invoke("GetCreatingMarkers", &creating) && creating.IsBool() && creating.GetBool()) {
+			return false;
+		}
+
+		RE::GFxValue container;
+		if (!GetMarkerContainer(*mapMovie, container)) {
+			return true;
+		}
+
+		// SetNumMarkers replaces the container with a new one when the list is rebuilt: its clips have no colors yet
+		if (!container.HasMember(kContainerMember)) {
+			mapAppliedByIndex.clear();
+			container.SetMember(kContainerMember, true);
+			force = true;
+		}
+		if (!force) {
+			return true;
+		}
+
+		ColorsCopy wanted = GetColors();
+		if (wanted.empty() && mapAppliedByIndex.empty()) {
+			return true;
+		}
+
+		for (std::uint32_t i = 0; i < markers->size(); i++) {
+			const auto& marker = (*markers)[i];
+
+			const IconColor* color = nullptr;
+			if (!wanted.empty()) {
+				// the ref's own map data for the icon type: MapMenuMarker::type isn't always the icon type
+				RE::FormID id = 0;
+				int type = -1;
+				bool isLocationMarker = false;
+				if (auto ref = RE::TESObjectREFR::LookupByHandle(marker.ref)) {
+					id = ref->GetFormID();
+					if (auto* extra = ref->extraList.GetByType<RE::ExtraMapMarker>(); extra && extra->mapData) {
+						type = static_cast<int>(extra->mapData->type.underlying());
+						isLocationMarker = true;
+					}
+				}
+				if (type < 0) {
+					type = static_cast<int>(marker.type);
+				}
+				color = wanted.Find(id, type, isLocationMarker);
+			}
+
+			auto appliedIt = mapAppliedByIndex.find(i);
+			if (!color && appliedIt == mapAppliedByIndex.end()) {
+				continue;   // no color, never had one
+			}
+			if (color && appliedIt != mapAppliedByIndex.end() && appliedIt->second == color->Value()) {
+				continue;   // already has this color
+			}
+
+			RE::GFxValue markerClip;
+			std::string clipName = "Marker" + std::to_string(i);
+			if (!container.GetMember(clipName.c_str(), &markerClip) || !markerClip.IsDisplayObject()) {
+				continue;
+			}
+			RE::GFxValue iconClip = GetIconClip(markerClip);
+
+			SetClipColor(mapMenu->uiMovie.get(), iconClip, color);
+			if (color) {
+				mapAppliedByIndex[i] = color->Value();
+			}
+			else {
+				mapAppliedByIndex.erase(i);
+			}
+		}
+		return true;
+	}
+
+	struct AdvanceMovieHook {
+		static void thunk(RE::MapMenu* mapMenu, float a_interval, std::uint32_t a_currentTime) {
+			func(mapMenu, a_interval, a_currentTime);
+
+			static int frame = 0;
+			static bool pending = false;
+			static std::uint32_t lastRevision = 0;
+			std::uint32_t revision = colorsRevision.load();
+			if (revision != lastRevision) {
+				lastRevision = revision;
+				pending = true;
+			}
+			if (pending || ++frame >= kFramesBetweenChecks) {
+				frame = 0;
+				if (ApplyColors(mapMenu, pending)) {
+					pending = false;
+				}
+			}
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	// ---- HUD compass ----
+	//
+	// hudmenu.swf (HUDMenu.as SetCompassMarkers): every frame the game fills CompassTargetDataA with 4 numbers per
+	// compass marker [heading, alpha, frame, scale], and clip CompassMarkerList[i].movie shows entry i. The clips are
+	// reused, so which marker clip i shows can change from frame to frame, and there's no ref in the data.
+	//   - icon type colors: the frame gives the icon type (LocationMarkers / UndiscoveredMarkers + type)
+	//   - ref colors: entries are matched to the colored refs by heading (direction from the player) and frame
+	// Every clip is colored or put back to normal each frame.
+
+	// A map marker the compass may show with the same icon as a colored ref: the colored refs themselves, and the
+	// other markers with their icon types, so a clip of an uncolored marker isn't taken for a colored one.
+	struct CompassTarget {
+		double           heading;
+		double           distance;
+		double           frameDiscovered;
+		double           frameUndiscovered;
+		const IconColor* color;   // nullptr = the marker has no color of its own
+	};
+
+	constexpr double kHeadingTolerance = 3.0;   // degrees
+	constexpr double kNearDistance = 150.0;     // game units
+	constexpr int    kFramesBetweenTargetUpdates = 30;
+
+	// How well a compass clip's heading matches a marker: 0 = exact, up to 1 = within the tolerance for its distance
+	// (wider when closer), more than 1 = no match. Close up the heading can't be trusted: standing on a marker,
+	// the game's heading for it can be anything. So a marker closer than kNearDistance always matches, scored
+	// 1 to 1.5, so a clip only goes to it when no farther marker matches the clip.
+	double HeadingScore(double diff, double distance) {
+		if (distance < kNearDistance) {
+			return 1.0 + diff / 360.0;
+		}
+		double tolerance = kHeadingTolerance + std::atan2(kNearDistance, distance) * 180.0 / std::numbers::pi;
+		return diff <= tolerance ? diff / tolerance : 2.0;
+	}
+
+	// world is child or one of the worldspaces child is inside of. In a city worldspace (E.G WhiterunWorld)
+	// the compass also shows the parent worldspace's (Tamriel's) markers, and the other way around.
+	bool IsWorldOrParent(RE::TESWorldSpace* child, RE::TESWorldSpace* world) {
+		for (int depth = 0; child && depth < 8; depth++) {
+			if (child == world) {
+				return true;
+			}
+			child = child->parentWorld;
+		}
+		return false;
+	}
+
+	// Can the compass show this map marker: it's in the player's current map markers (the markers for the current
+	// worldspace or interior), or in the same / a parent / a child worldspace, or the same interior cell.
+	bool CanBeOnCompass(RE::TESObjectREFR* ref, RE::TESWorldSpace* playerWorld, RE::TESObjectCELL* playerCell) {
+		if (auto* playerMapMarkers = GetPlayerMapMarkers()) {
+			RE::ObjectRefHandle handle = ref->GetHandle();
+			for (auto& markerHandle : *playerMapMarkers) {
+				if (markerHandle == handle) {
+					return true;
+				}
+			}
+		}
+		if (playerWorld) {
+			auto* refWorld = ref->GetWorldspace();
+			return refWorld && (IsWorldOrParent(playerWorld, refWorld) || IsWorldOrParent(refWorld, playerWorld));
+		}
+		return ref->GetParentCell() == playerCell;
+	}
+
+	double HeadingTo(const RE::NiPoint3& from, const RE::NiPoint3& to) {
+		double heading = std::atan2(to.x - from.x, to.y - from.y) * 180.0 / std::numbers::pi;   // 0 = north, clockwise
+		return heading < 0 ? heading + 360.0 : heading;
+	}
+
+	double HeadingDifference(double a, double b) {
+		double d = std::fabs(a - b);
+		return d > 180.0 ? 360.0 - d : d;
+	}
+
+	bool GetNumberMember(RE::GFxValue& obj, const char* name, double& out) {
+		RE::GFxValue v;
+		if (!obj.GetMember(name, &v) || !v.IsNumber()) {
+			return false;
+		}
+		out = v.GetNumber();
+		return true;
+	}
+
+	// The icon type a compass frame shows, or -1 for quest / enemy / other markers.
+	// The "LocationMarkers" / "UndiscoveredMarkers" label frames show icon type 1 (there's no frame for type 0),
+	// so frame = label frame + type - 1.
+	int GetCompassIconType(double frame, double locationsFrame, double undiscoveredFrame) {
+		if (undiscoveredFrame > 0 && frame >= undiscoveredFrame) {
+			return static_cast<int>(frame - undiscoveredFrame) + 1;
+		}
+		if (locationsFrame > 0 && frame >= locationsFrame) {
+			return static_cast<int>(frame - locationsFrame) + 1;
+		}
+		return -1;
+	}
+
+	// The compass frames for an icon type, discovered and undiscovered.
+	double GetCompassFrame(double labelFrame, double type) {
+		return labelFrame + type - 1;
+	}
+
+	void ApplyCompassColors(RE::HUDMenu* hudMenu) {
+		// the type strings only need turning into ints again when colors change
+		static ColorsCopy wanted;
+		static bool anyColoredLastFrame = false;
+		static std::uint32_t lastRevision = 0;
+		std::uint32_t revision = colorsRevision.load();
+		if (revision != lastRevision) {
+			lastRevision = revision;
+			wanted = GetColors();
+		}
+
+		if (wanted.empty() && !anyColoredLastFrame) {
+			return;
+		}
+
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		if (!player || !hudMenu->uiMovie) {
+			return;
+		}
+
+		// Debug log about every 3 seconds (set the log level to debug), to see where the compass matching stops.
+		// static int logFrame = 0;
+		// bool logThisFrame = false;
+		// if (++logFrame >= 180) {
+		// 	logFrame = 0;
+		// 	logThisFrame = spdlog::default_logger()->should_log(spdlog::level::debug);
+		// }
+
+		// HUDMenu keeps "_level0.HUDMovieBaseInstance"; GetVariable is the fallback
+		RE::GFxValue hud = hudMenu->GetRuntimeData().root;
+		if (!hud.IsObject()) {
+			hudMenu->uiMovie->GetVariable(&hud, "_level0.HUDMovieBaseInstance");
+		}
+
+		RE::GFxValue markerList, targetData;
+		if (!hud.IsObject() ||
+			!hud.GetMember("CompassMarkerList", &markerList) || !markerList.IsArray() ||
+			!hud.GetMember("CompassTargetDataA", &targetData) || !targetData.IsArray()) {
+			// if (logThisFrame) {
+			// 	logger::debug("compass colors: HUDMovieBaseInstance [{}] CompassMarkerList [{}] CompassTargetDataA [{}] not found "
+			// 		"(a HUD mod that replaces the vanilla compass?)", hud.IsObject(), markerList.IsArray(), targetData.IsArray());
+			// }
+			return;
+		}
+
+		double locationsFrame = 0, undiscoveredFrame = 0;
+		GetNumberMember(hud, "CompassMarkerLocations", locationsFrame);
+		GetNumberMember(hud, "CompassMarkerUndiscovered", undiscoveredFrame);
+
+		// if (logThisFrame) {
+		// 	logger::debug("compass colors: {} clips, {} data entries, LocationMarkers frame {}, UndiscoveredMarkers frame {}, "
+		// 		"{} ref colors, {} type colors", markerList.GetArraySize(), targetData.GetArraySize() / 4, locationsFrame,
+		// 		undiscoveredFrame, wanted.refs.size(), wanted.types.size());
+		// 	for (std::uint32_t i = 0; i < markerList.GetArraySize() && i < 30; i++) {
+		// 		RE::GFxValue h, f, e, c, ch, cf, cx, cname, ctarget, cdepth, applied;
+		// 		targetData.GetElement(i * 4 + 0, &h);
+		// 		targetData.GetElement(i * 4 + 2, &f);
+		// 		if (markerList.GetElement(i, &e) && e.IsObject()) {
+		// 			e.GetMember("heading", &ch);
+		// 			if (e.GetMember("movie", &c) && c.IsDisplayObject()) {
+		// 				c.GetMember("_currentframe", &cf);
+		// 				c.GetMember("_x", &cx);
+		// 				c.GetMember("_name", &cname);
+		// 				c.GetMember("_target", &ctarget);
+		// 				c.Invoke("getDepth", &cdepth);
+		// 				c.GetMember(kAppliedMember, &applied);
+		// 			}
+		// 		}
+		// 		auto num = [](const RE::GFxValue& v) { return v.IsNumber() ? v.GetNumber() : -1.0; };
+		// 		auto str = [](const RE::GFxValue& v) { return v.IsString() ? std::string(v.GetString()) : std::string("?"); };
+		// 		logger::debug("    entry {}: data heading {} frame {} | clip heading {} frame {} -> icon type {} x {} | name {} target {} depth {} color {}", i,
+		// 			num(h), num(f), num(ch), num(cf), GetCompassIconType(num(cf), locationsFrame, undiscoveredFrame), num(cx),
+		// 			str(cname), str(ctarget), num(cdepth), num(applied));
+		// 	}
+		// }
+
+		auto playerPos = player->GetPosition();
+		auto* playerWorld = player->GetWorldspace();
+		auto* playerCell = player->GetParentCell();
+
+		// The markers to match by heading, found again every few frames and when colors change:
+		// the colored refs the compass can show, and the current map markers with the same icon types.
+		static std::vector<RE::ObjectRefHandle> targetHandles;
+		static int targetFrame = 0;
+		static std::uint32_t targetRevision = 0;
+		if (wanted.refs.empty()) {
+			targetHandles.clear();
+		}
+		else if (targetRevision != revision || ++targetFrame >= kFramesBetweenTargetUpdates) {
+			targetRevision = revision;
+			targetFrame = 0;
+			targetHandles.clear();
+
+			std::unordered_set<int> coloredTypes;
+			for (auto& [id, color] : wanted.refs) {
+				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
+				if (!ref || ref->IsDisabled()) {
+					continue;
+				}
+				auto* extra = ref->extraList.GetByType<RE::ExtraMapMarker>();
+				if (!extra || !extra->mapData || !CanBeOnCompass(ref, playerWorld, playerCell)) {
+					continue;
+				}
+				coloredTypes.insert(static_cast<int>(extra->mapData->type.underlying()));
+				targetHandles.push_back(ref->GetHandle());
+			}
+
+			if (auto* playerMapMarkers = GetPlayerMapMarkers(); playerMapMarkers && !coloredTypes.empty()) {
+				for (auto& markerHandle : *playerMapMarkers) {
+					auto ref = markerHandle.get();
+					if (!ref || wanted.refs.contains(ref->GetFormID())) {
+						continue;   // colored refs are in the list already
+					}
+					auto* extra = ref->extraList.GetByType<RE::ExtraMapMarker>();
+					if (extra && extra->mapData && coloredTypes.contains(static_cast<int>(extra->mapData->type.underlying()))) {
+						targetHandles.push_back(markerHandle);
+					}
+				}
+			}
+		}
+
+		// their heading and distance from the player this frame
+		std::vector<CompassTarget> targets;
+		targets.reserve(targetHandles.size());
+		for (auto& handle : targetHandles) {
+			auto ref = handle.get();
+			if (!ref || ref->IsDisabled()) {
+				continue;
+			}
+			auto* extra = ref->extraList.GetByType<RE::ExtraMapMarker>();
+			if (!extra || !extra->mapData) {
+				continue;
+			}
+			const IconColor* color = nullptr;
+			if (auto it = wanted.refs.find(ref->GetFormID()); it != wanted.refs.end()) {
+				color = &it->second;
+			}
+			auto refPos = ref->GetPosition();
+			double type = static_cast<double>(extra->mapData->type.underlying());
+			targets.push_back({ HeadingTo(playerPos, refPos), static_cast<double>(playerPos.GetDistance(refPos)),
+				GetCompassFrame(locationsFrame, type), GetCompassFrame(undiscoveredFrame, type), color });
+		}
+
+		// for the debug log: per colored target, whether a clip matched it, and the closest heading of a clip with its frame
+		std::vector<bool>   targetMatched(targets.size(), false);
+		std::vector<double> targetClosest(targets.size(), -1.0);
+
+		bool anyColored = false;
+		std::uint32_t count = markerList.GetArraySize();
+		for (std::uint32_t i = 0; i < count; i++) {
+			RE::GFxValue entry, clip;
+			if (!markerList.GetElement(i, &entry) || !entry.IsObject() || !entry.GetMember("movie", &clip) || !clip.IsDisplayObject()) {
+				continue;
+			}
+
+			// The heading and frame come from the clip's own list entry and the clip itself, not from CompassTargetDataA:
+			// the data array can already hold the next frame's markers, so data[i] isn't always what clip i shows.
+			const IconColor* color = nullptr;
+			RE::GFxValue heading, frame;
+			if (!wanted.empty() && entry.GetMember("heading", &heading) && clip.GetMember("_currentframe", &frame) &&
+				heading.IsNumber() && frame.IsNumber()) {
+				// The marker this clip shows: the one with the same icon frame and the best heading score (see HeadingScore).
+				// Then its own color, if it has one.
+				double bestScore = 1.5;
+				std::int64_t bestTarget = -1;
+				for (std::size_t t = 0; t < targets.size(); t++) {
+					auto& target = targets[t];
+					if (frame.GetNumber() != target.frameDiscovered && frame.GetNumber() != target.frameUndiscovered) {
+						continue;
+					}
+					double diff = HeadingDifference(heading.GetNumber(), target.heading);
+					if (targetClosest[t] < 0 || diff < HeadingDifference(targetClosest[t], target.heading)) {
+						targetClosest[t] = heading.GetNumber();
+					}
+					double score = HeadingScore(diff, target.distance);
+					if (score <= bestScore) {
+						bestScore = score;
+						bestTarget = static_cast<std::int64_t>(t);
+					}
+				}
+				if (bestTarget >= 0) {
+					targetMatched[bestTarget] = true;
+					color = targets[bestTarget].color;   // nullptr for a marker without its own color
+				}
+				
+				// then the icon type's color, then the default. Quest / enemy / door entries have no icon type (-1).
+				if (!color) {
+					int type = GetCompassIconType(frame.GetNumber(), locationsFrame, undiscoveredFrame);
+					if (type >= 0) {
+						if (auto it = wanted.types.find(type); it != wanted.types.end()) {
+							color = &it->second;
+						}
+						else if (wanted.fallback) {
+							color = &*wanted.fallback;
+						}
+					}
+				}
+			}
+
+			RE::GFxValue applied;
+			bool hasApplied = clip.GetMember(kAppliedMember, &applied) && applied.IsNumber();
+			if (color) {
+				anyColored = true;
+				if (!hasApplied || applied.GetNumber() != color->Value()) {
+					SetClipColor(hudMenu->uiMovie.get(), clip, color);
+				}
+			}
+			else if (hasApplied) {
+				SetClipColor(hudMenu->uiMovie.get(), clip, nullptr);   // this clip now shows a marker without a color
+			}
+		}
+		anyColoredLastFrame = anyColored;
+
+		// Debug log about every 3 seconds (set the log level to debug): ref colors that no compass clip matched.
+		// closest clip heading -1 = no clip on the compass shows that marker's icon frame.
+		// static int unmatchedLogFrame = 0;
+		// if (!targets.empty() && ++unmatchedLogFrame >= 180) {
+		// 	unmatchedLogFrame = 0;
+		// 	if (spdlog::default_logger()->should_log(spdlog::level::debug)) {
+		// 		for (std::size_t t = 0; t < targets.size(); t++) {
+		// 			if (targets[t].color && !targetMatched[t]) {
+		// 				logger::debug("compass colors: ref color not matched: heading {:.2f} distance {:.0f} frames {} / {}, closest clip heading with that frame {:.2f}",
+		// 					targets[t].heading, targets[t].distance, targets[t].frameDiscovered, targets[t].frameUndiscovered, targetClosest[t]);
+		// 			}
+		// 		}
+		// 	}
+		// }
+	}
+
+	struct HUDAdvanceMovieHook {
+		static void thunk(RE::HUDMenu* a_hud, float a_interval, std::uint32_t a_currentTime) {
+			func(a_hud, a_interval, a_currentTime);
+			ApplyCompassColors(a_hud);   // every frame: the compass reassigns its clips every frame
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	// Call once, at kDataLoaded or earlier. write_vfunc only changes a vtable entry, so no trampoline is needed.
+	void Install() {
+		REL::Relocation<std::uintptr_t> mapVtbl{ RE::VTABLE_MapMenu[0] };
+		AdvanceMovieHook::func = mapVtbl.write_vfunc(0x5, AdvanceMovieHook::thunk);   // IMenu::AdvanceMovie
+
+		REL::Relocation<std::uintptr_t> hudVtbl{ RE::VTABLE_HUDMenu[0] };
+		HUDAdvanceMovieHook::func = hudVtbl.write_vfunc(0x5, HUDAdvanceMovieHook::thunk);
+
+		logger::info("map marker color hooks installed");
+	}
+}
+
+// ---- Papyrus ----
+
+// Sets the default color that all map markers use. color: 0xRRGGBB, or -1 to clear.
+void SetMapMarkerDefaultColor(RE::StaticFunctionTag*, int color, int mode) {
+	MapMarkerColors::colorsMutex.lock();
+	if (color < 0) {
+		MapMarkerColors::defaultColor.reset();
+	}
+	else {
+		MapMarkerColors::defaultColor = MapMarkerColors::IconColor{ static_cast<std::uint32_t>(color) & 0xFFFFFF, mode == 1 ? 1 : 0 };
+	}
+	MapMarkerColors::colorsMutex.unlock();
+	MapMarkerColors::colorsRevision++;
+}
+
+// Gets the default color that all map markers use. Returns -1 if not set.
+int GetMapMarkerDefaultColor(RE::StaticFunctionTag*) {
+	int result = -1;
+	MapMarkerColors::colorsMutex.lock();
+	if (MapMarkerColors::defaultColor) {
+		result = static_cast<int>(MapMarkerColors::defaultColor->rgb);
+	}
+	MapMarkerColors::colorsMutex.unlock();
+	return result;
+}
+
+// iconType: icon type string, E.G "kCity" or an MMF icon name. color: 0xRRGGBB, or -1 to remove the color.
+// The string is turned into an icon type when colors are applied, so MMF icons can be set before the HUD has loaded.
+bool SetMapMarkerIconTypeColor(RE::StaticFunctionTag*, std::string iconType, int color, int mode) {
+	if (iconType.empty()) {
+		return false;
+	}
+	std::string key = iconType;
+	gfuncs::ConvertToLowerCase(key);
+
+	MapMarkerColors::colorsMutex.lock();
+	if (color < 0) {
+		MapMarkerColors::typeColors.erase(key);
+	}
+	else {
+		MapMarkerColors::typeColors[key] = { iconType, { static_cast<std::uint32_t>(color) & 0xFFFFFF, mode == 1 ? 1 : 0 } };
+	}
+	MapMarkerColors::colorsMutex.unlock();
+
+	MapMarkerColors::colorsRevision++;
+	//set all loaded map marker colors ?
+	return true;
+}
+
+int GetMapMarkerIconTypeColor(RE::StaticFunctionTag*, std::string iconType, bool upwardsColor) {
+	gfuncs::ConvertToLowerCase(iconType);
+	int result = -1;
+	MapMarkerColors::colorsMutex.lock();
+	auto it = MapMarkerColors::typeColors.find(iconType);
+	if (it != MapMarkerColors::typeColors.end()) {
+		result = static_cast<int>(it->second.color.rgb);
+	}
+	MapMarkerColors::colorsMutex.unlock();
+	
+	if (result == -1 && upwardsColor){
+		result = GetMapMarkerDefaultColor(nullptr);
+	}
+	return result;
+}
+
+std::vector<int> GetMapMarkerIconTypeColors(RE::StaticFunctionTag*, std::vector<std::string> iconTypes, bool upwardsColor) {
+	std::uint32_t size = iconTypes.size();
+	std::vector<int> results = std::vector<int>(size);
+	
+	if (upwardsColor){
+		int defaultColor = GetMapMarkerDefaultColor(nullptr);
+		
+		MapMarkerColors::colorsMutex.lock();
+		
+		for (std::uint32_t i = 0; i < size; i++){
+			std::string iconType = iconTypes[i];
+			gfuncs::ConvertToLowerCase(iconType);
+			int result = -1;
+			auto it = MapMarkerColors::typeColors.find(iconType);
+			if (it != MapMarkerColors::typeColors.end()) {
+				result = static_cast<int>(it->second.color.rgb);
+			}
+			
+			if (result == -1){
+				result = defaultColor;
+			}
+			results[i] = result;
+		}
+	}
+	else {
+		MapMarkerColors::colorsMutex.lock();
+		
+		for (std::uint32_t i = 0; i < size; i++){
+			std::string iconType = iconTypes[i];
+			gfuncs::ConvertToLowerCase(iconType);
+			int result = -1;
+			auto it = MapMarkerColors::typeColors.find(iconType);
+			if (it != MapMarkerColors::typeColors.end()) {
+				result = static_cast<int>(it->second.color.rgb);
+				results[i] = result;
+			}
+		}
+	}
+	
+	MapMarkerColors::colorsMutex.unlock();
+	return results;
+}
+
+// Removes all icon type colors. Colors set for map marker refs stay.
+void ClearMapMarkerIconTypeColors(RE::StaticFunctionTag*) {
+	MapMarkerColors::colorsMutex.lock();
+	MapMarkerColors::typeColors.clear();
+	MapMarkerColors::colorsMutex.unlock();
+	MapMarkerColors::colorsRevision++;
+}
+
+// color: 0xRRGGBB, or -1 to remove the color. mode: 0 = tint (keeps the icon's shading), 1 = solid color.
+bool SetMapMarkerIconColor(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, int color, int mode) {
+	if (!IsMapMarker(nullptr, mapMarker)) {
+		logger::warn("SetMapMarkerIconColor: mapMarker isn't a map marker");
+		return false;
+	}
+
+	RE::FormID id = mapMarker->GetFormID();
+	MapMarkerColors::colorsMutex.lock();
+	if (color < 0) {
+		MapMarkerColors::colors.erase(id);
+	}
+	else {
+		MapMarkerColors::colors[id] = { static_cast<std::uint32_t>(color) & 0xFFFFFF, mode == 1 ? 1 : 0 };
+	}
+	MapMarkerColors::colorsMutex.unlock();
+
+	MapMarkerColors::colorsRevision++;   // applied on the next frame
+	return true;
+}
+
+int GetMapMarkerIconColor(RE::StaticFunctionTag*, RE::TESObjectREFR* mapMarker, bool upwardsColor) {
+	if (!gfuncs::IsFormValid(mapMarker)) {
+		return -1;
+	}
+	
+	int result = -1;
+	MapMarkerColors::colorsMutex.lock();
+	auto it = MapMarkerColors::colors.find(mapMarker->GetFormID());
+	if (it != MapMarkerColors::colors.end()) {
+		result = static_cast<int>(it->second.rgb);
+	}
+	MapMarkerColors::colorsMutex.unlock();
+	
+	if (result == -1 && upwardsColor){
+		std::string iconType = GetMapMarkerIconTypeString(nullptr, mapMarker);
+		result = GetMapMarkerIconTypeColor(nullptr, iconType, true);
+	}
+	return result;
+}
+
+std::vector<int> GetMapMarkerIconColors(RE::StaticFunctionTag*, std::vector<RE::TESObjectREFR*> mapMarkers, bool upwardsColor) {
+	std::uint32_t size = mapMarkers.size();
+	std::vector<int> results = std::vector<int>(size);
+	
+	if (upwardsColor){
+		int defaultColor = GetMapMarkerDefaultColor(nullptr);
+		MapMarkerColors::colorsMutex.lock();
+		
+		for (std::uint32_t i = 0; i < size; i++){
+			int result = -1;
+			RE::TESObjectREFR* mapMarker = mapMarkers[i];
+			if (!gfuncs::IsFormValid(mapMarker)) {
+				results[i] = result;
+				continue;
+			}
+			
+			auto it = MapMarkerColors::colors.find(mapMarker->GetFormID());
+			if (it != MapMarkerColors::colors.end()) {
+				result = static_cast<int>(it->second.rgb);
+			}
+			
+			if (result == -1){
+				std::string iconType = GetMapMarkerIconTypeStringCpp(mapMarker, false);
+				
+				//GetMapMarkerIconTypeColor
+				gfuncs::ConvertToLowerCase(iconType);
+				auto it = MapMarkerColors::typeColors.find(iconType);
+				if (it != MapMarkerColors::typeColors.end()) {
+					result = static_cast<int>(it->second.color.rgb);
+				}
+			}
+			
+			if (result == -1){
+				result = defaultColor;
+			}
+			results[i] = result;
+		}
+	}
+	else {
+		MapMarkerColors::colorsMutex.lock();
+		
+		for (std::uint32_t i = 0; i < size; i++){
+			int result = -1;
+			RE::TESObjectREFR* mapMarker = mapMarkers[i];
+			if (!gfuncs::IsFormValid(mapMarker)) {
+				results[i] = result;
+				continue;
+			}
+			
+			auto it = MapMarkerColors::colors.find(mapMarker->GetFormID());
+			if (it != MapMarkerColors::colors.end()) {
+				result = static_cast<int>(it->second.rgb);
+			}
+			
+			results[i] = result;
+		}
+	}
+	
+	MapMarkerColors::colorsMutex.unlock();
+	
+	return results;
+}
+
+// Removes the colors set for map marker refs. Icon type colors stay.
+void ClearMapMarkerIconColors(RE::StaticFunctionTag*) {
+	MapMarkerColors::colorsMutex.lock();
+	MapMarkerColors::colors.clear();
+	MapMarkerColors::colorsMutex.unlock();
+	MapMarkerColors::colorsRevision++;
+}
+
+
+// ================================================================================================================================================
+
+void LogMapMarkerRefs(RE::StaticFunctionTag*, std::vector<RE::TESObjectREFR*> mapMarkers){ 
 	std::uint32_t i = 0; 
 	
 	for (auto* marker : mapMarkers){
@@ -2022,6 +3159,59 @@ void LogMapMarkerRefs(RE::StaticFunctionTag*, std::vector<RE::TESObjectREFR*> ma
 	}
 }
 
+// The art for each icon type, for LoadListIcons: "<swf>|<symbol>" or "<swf>|<symbol>|<frame>".
+//   - MMF icons, and vanilla icons an MMF config gives new art: the config's source .swf and exported symbol
+//   - other vanilla icons: SkyUI's map icon art, "skyui/mapmarkerart.swf|MapMarkerArt|<type + 1>"
+//   - types below 0, and MMF types with no source found: ""
+std::string GetMapMarkerIconPath(RE::StaticFunctionTag*, int iconType) {
+	auto icons = mmf::GetIconTable();   // empty without MMF
+	if (iconType < 0) {
+		return "";
+	}
+	
+	auto it = icons.sourceByType.find(iconType);
+	if (it != icons.sourceByType.end() && !it->second.path.empty() && !it->second.exportName.empty()) {
+		return (it->second.path + "|" + it->second.exportName);
+	}
+	else if (iconType < mmf::kFirstPossibleCustomIcon) {
+		return ("skyui/mapmarkerart.swf|MapMarkerArt|" + std::to_string(iconType + 1));
+	}
+	else {
+		logger::debug("GetMapMarkerIconPaths: no art found for icon iconType {}", iconType);
+		return "";
+	}
+	return "";
+}
+
+// The art for each icon type, for LoadListIcons: "<swf>|<symbol>" or "<swf>|<symbol>|<frame>".
+//   - MMF icons, and vanilla icons an MMF config gives new art: the config's source .swf and exported symbol
+//   - other vanilla icons: SkyUI's map icon art, "skyui/mapmarkerart.swf|MapMarkerArt|<type + 1>"
+//   - types below 0, and MMF types with no source found: ""
+std::vector<std::string> GetMapMarkerIconPaths(RE::StaticFunctionTag*, std::vector<int> iconTypes) {
+	auto icons = mmf::GetIconTable();   // empty without MMF
+	std::vector<std::string> paths;
+	paths.reserve(iconTypes.size());
+	for (int type : iconTypes) {
+		if (type < 0) {
+			paths.push_back("");
+			continue;
+		}
+		auto it = icons.sourceByType.find(type);
+		if (it != icons.sourceByType.end() && !it->second.path.empty() && !it->second.exportName.empty()) {
+			paths.push_back(it->second.path + "|" + it->second.exportName);
+		}
+		else if (type < mmf::kFirstPossibleCustomIcon) {
+			paths.push_back("skyui/mapmarkerart.swf|MapMarkerArt|" + std::to_string(type + 1));
+		}
+		else {
+			logger::debug("GetMapMarkerIconPaths: no art found for icon type {}", type);
+			paths.push_back("");
+		}
+	}
+	return paths;
+}
+
+
 namespace MapMarker {
 	void RegisterMapMarkerFrameworkListener() { //called from kPostLoad in plugin.cpp 
 		if (SKSE::GetMessagingInterface()->RegisterListener("MapMarkerFramework", mmf::OnMessage)) {
@@ -2039,8 +3229,14 @@ namespace MapMarker {
 		vm->RegisterFunction("SetMapMarkerName", "DbSkseFunctions", SetMapMarkerName);
 		vm->RegisterFunction("GetMapMarkerName", "DbSkseFunctions", GetMapMarkerName);
 		vm->RegisterFunction("SetMapMarkerIconType", "DbSkseFunctions", SetMapMarkerIconType);
+		vm->RegisterFunction("SetMapMarkerIconTypeString", "DbSkseFunctions", SetMapMarkerIconTypeString);
 		vm->RegisterFunction("GetMapMarkerIconType", "DbSkseFunctions", GetMapMarkerIconType);
 		vm->RegisterFunction("GetMapMarkerIconTypeString", "DbSkseFunctions", GetMapMarkerIconTypeString);
+		vm->RegisterFunction("GetMapMarkerIconTypeStrings", "DbSkseFunctions", GetMapMarkerIconTypeStrings);
+		vm->RegisterFunction("GetMapMarkerIconTypeStringInt", "DbSkseFunctions", GetMapMarkerIconTypeStringInt);
+		vm->RegisterFunction("GetMapMarkerIconTypeStringInts", "DbSkseFunctions", GetMapMarkerIconTypeStringInts);
+		vm->RegisterFunction("GetMapMarkerIconTypeInt", "DbSkseFunctions", GetMapMarkerIconTypeInt);
+		vm->RegisterFunction("GetMapMarkerIconTypeInts", "DbSkseFunctions", GetMapMarkerIconTypeInts);
 		vm->RegisterFunction("SetMapMarkerVisible", "DbSkseFunctions", SetMapMarkerVisible);
 		vm->RegisterFunction("SetCanFastTravelToMarker", "DbSkseFunctions", SetCanFastTravelToMarker);
 		vm->RegisterFunction("GetMapMarkerVisibilityStatus", "DbSkseFunctions", GetMapMarkerVisibilityStatus);
@@ -2058,11 +3254,27 @@ namespace MapMarker {
 		vm->RegisterFunction("LogMapMarkerRefs", "DbSkseFunctions", LogMapMarkerRefs);
 		
 		vm->RegisterFunction("IsMapMarkerFrameworkInstalled", "DbSkseFunctions", IsMapMarkerFrameworkInstalled);
+		vm->RegisterFunction("GetNumOfMapMarkerFrameworkIcons", "DbSkseFunctions", GetNumOfMapMarkerFrameworkIcons);
 		vm->RegisterFunction("GetMapMarkerFrameworkIconTypeName", "DbSkseFunctions", GetMapMarkerFrameworkIconTypeName);
 		vm->RegisterFunction("GetMapMarkerFrameworkIconTypeNames", "DbSkseFunctions", GetMapMarkerFrameworkIconTypeNames);
 		vm->RegisterFunction("GetMapMarkerFrameworkIconType", "DbSkseFunctions", GetMapMarkerFrameworkIconType);
+		vm->RegisterFunction("GetMapMarkerFrameworkIconTypes", "DbSkseFunctions", GetMapMarkerFrameworkIconTypes);
 		vm->RegisterFunction("SetMapMarkerFrameworkIconType", "DbSkseFunctions", SetMapMarkerFrameworkIconType);
 		vm->RegisterFunction("GetAllMapMarkerFrameworkRefs", "DbSkseFunctions", GetAllMapMarkerFrameworkRefs);
+		
+		vm->RegisterFunction("SetMapMarkerDefaultColor", "DbSkseFunctions", SetMapMarkerDefaultColor);              
+		vm->RegisterFunction("GetMapMarkerDefaultColor", "DbSkseFunctions", GetMapMarkerDefaultColor);              
+		vm->RegisterFunction("SetMapMarkerIconColor", "DbSkseFunctions", SetMapMarkerIconColor);              
+		vm->RegisterFunction("GetMapMarkerIconColor", "DbSkseFunctions", GetMapMarkerIconColor);              
+		vm->RegisterFunction("GetMapMarkerIconColors", "DbSkseFunctions", GetMapMarkerIconColors);              
+		vm->RegisterFunction("ClearMapMarkerIconColors", "DbSkseFunctions", ClearMapMarkerIconColors);        
+		vm->RegisterFunction("SetMapMarkerIconTypeColor", "DbSkseFunctions", SetMapMarkerIconTypeColor);      
+		vm->RegisterFunction("GetMapMarkerIconTypeColor", "DbSkseFunctions", GetMapMarkerIconTypeColor);      
+		vm->RegisterFunction("GetMapMarkerIconTypeColors", "DbSkseFunctions", GetMapMarkerIconTypeColors);      
+		vm->RegisterFunction("ClearMapMarkerIconTypeColors", "DbSkseFunctions", ClearMapMarkerIconTypeColors);
+		vm->RegisterFunction("GetMapMarkerIconPath", "DbSkseFunctions", GetMapMarkerIconPath);
+		vm->RegisterFunction("GetMapMarkerIconPaths", "DbSkseFunctions", GetMapMarkerIconPaths);
+		
         return true;
     }
 } 

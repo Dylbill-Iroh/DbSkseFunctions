@@ -100,7 +100,12 @@ ObjectReference[] Function SortByIndexes(ObjectReference[] arr, int[] indexes) G
 int[] Function GetChangedIndexes(ObjectReference[] preChangedArr, ObjectReference[] posChangedArr) Global Native 
 
 ; Filter arr by indexes and return new array. See DbSkseArray_Form.GetChangedIndexes for more info.
-ObjectReference[] Function ChangeByIndexes(ObjectReference[] arr, int[] indexes) Global Native 
+ObjectReference[] Function ChangeByIndexes(ObjectReference[] arr, int[] indexes) Global Native
+
+; if foundIn == false, returns a new array that contains the elements of arr_B not found in arr_A.
+; If foundIn == true, returns a new array that contains the elements of arr_B that are found in arr_A.
+; The return array can contain duplicates. Use RemoveDuplicates after for a unique array.
+ObjectReference[] Function GetFoundElements(ObjectReference[] arr_A, ObjectReference[] arr_B, bool foundIn = true) Global Native
 
 ;  ArrayAs functions, returns a new array where each element of the passed in array is cast as the return type. 
 ;  If removeNoneArrElements, any none entry in the passed in array is removed from the return array. 
@@ -110,4 +115,4 @@ ObjectReference[] Function ChangeByIndexes(ObjectReference[] arr, int[] indexes)
 ;  Make sure the new function names contain ArrayAs.
 
 ;  Cast all ObjectReference array elements to Form and return new array.
-Form[] Function ArrayAsForm(ObjectReference[] arr, bool removeNoneArrElements = true, bool removeFailedToConvertElements = true) Global Native
+Form[] Function ArrayAsForm(ObjectReference[] arr, bool removeNoneArrElements = false, bool removeFailedToConvertElements = false) Global Native

@@ -396,7 +396,68 @@ EndEvent
 Event OnLocalMapMenuClosedGlobal()
 EndEvent
 
+;Event triggered when the left gamepad stick changes direction. Only when a quadrant changes, upper right to lower right ect. 
+;Use OnLeftStickValueChangedGlobal if you need more precision. This event is better for performance if you don't.
+;For all of these params, it's a size 2 array where [0] = xAxis (left / right), [1] = yAxis (up / down)
+;for directions, -1 is left / down, 0 = centered, 1 = right / up 
+;for values, it's between -1.0 and 1.0 where -1.0 is all the way left / down, 0.0 = centered, 1.0 = all the way right / up.
+Event OnLeftStickDirectionChangedGlobal(int[] oldDirections, int[] newDirections, float[] oldValues, float[] newValues)
+EndEvent
+
+;Event triggered when the right gamepad stick changes direction. Only when a quadrant changes, upper right to lower right ect. 
+;Use OnRightStickValueChangedGlobal if you need more precision. This event is better for performance if you don't.
+;For all of these params, it's a size 2 array where [0] = xAxis (left / right), [1] = yAxis (up / down)
+;for directions, -1 is left / down, 0 = centered, 1 = right / up 
+;for values, it's between -1.0 and 1.0 where -1.0 is all the way left / down, 0.0 = centered, 1.0 = all the way right / up.
+Event OnRightStickDirectionChangedGlobal(int[] oldDirections, int[] newDirections, float[] oldValues, float[] newValues)
+EndEvent
+
+;Event triggered when the left gamepad stick float direction value changes in any way.
+;Use OnLeftStickDirectionChangedGlobal if you only need quadrant changes as it's better for performance.
+;For all of these params, it's a size 2 array where [0] = xAxis (left / right), [1] = yAxis (up / down)
+;for directions, -1 is left / down, 0 = centered, 1 = right / up 
+;for values, it's between -1.0 and 1.0 where -1.0 is all the way left / down, 0.0 = centered, 1.0 = all the way right / up.
+Event OnLeftStickValueChangedGlobal(int[] oldDirections, int[] newDirections, float[] oldValues, float[] newValues)
+EndEvent
+
+;Event triggered when the right gamepad stick float direction value changes in any way.
+;Use OnRightStickDirectionChangedGlobal if you only need quadrant changes as it's better for performance.
+;For all of these params, it's a size 2 array where [0] = xAxis (left / right), [1] = yAxis (up / down)
+;for directions, -1 is left / down, 0 = centered, 1 = right / up 
+;for values, it's between -1.0 and 1.0 where -1.0 is all the way left / down, 0.0 = centered, 1.0 = all the way right / up.
+Event OnRightStickValueChangedGlobal(int[] oldDirections, int[] newDirections, float[] oldValues, float[] newValues)
+EndEvent
+
 ;UI Item Menu Events ========================================================================================================================
+
+;UI target changed events. Recieve the OnUITargetChanged event when the registered menu ui actionScript target (bool, int, float or string) changes.
+;Internally this uses polling, interval determined by the iFrameUpdateInterval setting in the DbSkseFunctions.ini file.
+;It will only register if the menuName menu is open or the target is found. It auto unregisters when the menu is closed and the target is no longer found / valid.
+;This is for performance / memory management. Use the OnMenuOpen event to register. You can unregister before the menu closes if needed.
+;To find valid targets use DbSkseFunctions.FindUiMember, GetUiTargetMembers ect...
+
+;form
+bool Function IsFormRegisteredForUiTargetChangedEvent(String menuName, String target, Form eventReceiver) Global Native
+bool Function RegisterFormForUiTargetChangedEvent(String menuName, String target,  Form eventReceiver) Global Native
+bool Function UnregisterFormForUiTargetChangedEvent(String menuName, String target, Form eventReceiver) Global Native
+int Function UnregisterFormForUiTargetChangedEvent_All(Form eventReceiver) Global Native
+
+;alias
+bool Function IsAliasRegisteredForUiTargetChangedEvent(String menuName, String target, Alias eventReceiver) Global Native
+bool Function RegisterAliasForUiTargetChangedEvent(String menuName, String target,  Alias eventReceiver) Global Native
+bool Function UnregisterAliasForUiTargetChangedEvent(String menuName, String target, Alias eventReceiver) Global Native
+int Function UnregisterAliasForUiTargetChangedEvent_All(Alias eventReceiver) Global Native
+
+;activeMagicEffect
+bool Function IsActiveMagicEffectRegisteredForUiTargetChangedEvent(String menuName, String target, ActiveMagicEffect eventReceiver) Global Native
+bool Function RegisterActiveMagicEffectForUiTargetChangedEvent(String menuName, String target,  ActiveMagicEffect eventReceiver) Global Native
+bool Function UnregisterActiveMagicEffectForUiTargetChangedEvent(String menuName, String target, ActiveMagicEffect eventReceiver) Global Native
+int Function UnregisterActiveMagicEffectForUiTargetChangedEvent_All(ActiveMagicEffect eventReceiver) Global Native
+
+Event OnUITargetChanged(String menuName, String target, String value)
+EndEvent
+
+;OnUiItemMenuEvent: ========================================================================================================================================
 
 ;register the eventReceiver to receive the OnUiItemMenuEvent from UI item menus.
 ;valid menus are: 
@@ -444,19 +505,19 @@ EndEvent
 ; EndEvent
 
 ;form
-Function IsFormRegisteredForUiItemMenuEvent(String menuName, Form eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
+Bool Function IsFormRegisteredForUiItemMenuEvent(String menuName, Form eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function RegisterFormForUiItemMenuEvent(String menuName, Form eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterFormForUiItemMenuEvent(String menuName, Form eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterFormForUiItemMenuEvent_All(Form eventReceiver) Global Native
 
 ;Alias
-Function IsAliasRegisteredForUiItemMenuEvent(String menuName, Alias eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
+Bool Function IsAliasRegisteredForUiItemMenuEvent(String menuName, Alias eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function RegisterAliasForUiItemMenuEvent(String menuName, Alias eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterAliasForUiItemMenuEvent(String menuName, Alias eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterAliasForUiItemMenuEvent_All(Alias eventReceiver) Global Native
 
 ;sActiveMagicEffect
-Function IsActiveMagicEffectRegisteredForUiItemMenuEvent(String menuName, ActiveMagicEffect eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
+Bool Function IsActiveMagicEffectRegisteredForUiItemMenuEvent(String menuName, ActiveMagicEffect eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function RegisterActiveMagicEffectForUiItemMenuEvent(String menuName, ActiveMagicEffect eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterActiveMagicEffectForUiItemMenuEvent(String menuName, ActiveMagicEffect eventReceiver, Form paramFilter = none, int eventType = -1) Global Native
 Function UnregisterActiveMagicEffectForUiItemMenuEvent_All(ActiveMagicEffect eventReceiver) Global Native
@@ -597,6 +658,8 @@ Endevent
 ===================================================================================================================================================================================================================================================================================
  /;
 
+; Range Events:
+ 
 ;form ===================================================================================================================================================================================================================================================================================
 int function GetNumRangeEventsRegisteredOnForm(Form eventReceiver) Global Native 
 bool function IsFormRegisteredForRangeEvents(Form eventReceiver, ObjectReference akTarget, ObjectReference akCenterRef, float distance) Global Native 

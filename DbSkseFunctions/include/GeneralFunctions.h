@@ -84,13 +84,21 @@ namespace gfuncs {
 	
     void ConvertToLowerCase(std::string& s);
 
+	std::string ToLowerCase(std::string s);
+	
 	std::vector<std::string> SplitString(std::string s, std::string delim);
 	
 	std::string RemoveWhiteSpace(std::string s);
 	
-	std::string RemoveSubStrings(std::string s, std::string toRemove);
+	std::string StringReplace(std::string targetStr, std::string searchStr, std::string replaceStr, int count = 0, int startIndex = 0);
+	
+	std::vector<std::string> StringReplaceInArray(std::vector<std::string> arr, std::string searchStr, std::string replaceStr, int count = 0, int startIndex = 0);
 	
 	std::string JoinStrings(std::vector<std::string> arr, std::string delim);
+	
+	std::string JoinStringsClamped(std::vector<std::string> arr, std::string delim, int startIndex, int endIndex);
+	
+	std::string AddStringBeforeCapsInString(std::string s, std::string toAdd, std::vector<std::string> ignoredStringsList);
 	
 	bool StringToBool(std::string s);
 	
@@ -231,7 +239,9 @@ namespace gfuncs {
     RE::Actor* GetPlayerDialogueTarget();
 
     void RefreshItemMenu();
-
+	
+	void RefreshMapMenu();
+	
     bool IsRefActivatedMenu(RE::BSFixedString menu);
 
     bool IsRefActivatedMenuOpen();
@@ -334,7 +344,9 @@ namespace gfuncs {
 	
     void CombineEventHandles(std::vector<RE::VMHandle>& handles, RE::TESForm* akForm, std::map<RE::TESForm*, std::vector<RE::VMHandle>>& formHandles);
 
-    void SendEvents(std::vector<RE::VMHandle> handles, RE::BSFixedString& sEvent, RE::BSScript::IFunctionArguments* args);
+    void SendEvents(std::unordered_set<RE::VMHandle> handles, RE::BSFixedString& sEvent, RE::BSScript::IFunctionArguments* args);
+    
+	void SendEvents(std::vector<RE::VMHandle> handles, RE::BSFixedString& sEvent, RE::BSScript::IFunctionArguments* args);
     
     void SendEvents(std::vector<RE::VMHandle> handles, const RE::BSFixedString& sEvent, RE::BSScript::IFunctionArguments* args, RE::BSTSmartPointer<RE::BSScript::Object> out = nullptr);
     

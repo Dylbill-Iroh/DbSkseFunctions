@@ -329,7 +329,45 @@ Function RemoveAllItems(ObjectReference Ref, ObjectReference otherContainer = no
         return 
     endif
 
-    Form[] Items = PO3_SKSEFunctions.AddAllItemsToArray(Ref, abNoEquipped, abNoFavorited, abNoQuestItem)
+    ;SE, AddAllItemsToArray not on LE
+    ; Form[] Items = PO3_SKSEFunctions.AddAllItemsToArray(Ref, abNoEquipped, abNoFavorited, abNoQuestItem)
+    ; int L = Items.length 
+    ; int i = 0 
+
+    ; if otherContainer
+    ;     while i < L 
+    ;         if Items[i]
+    ;             ObjectReference itemRef = Items[i] as objectReference 
+    ;             if itemRef 
+    ;                 itemRef.moveTo(otherContainer, 0.0, 0.0, -8000.0) ;remove itemRef from ref inventory 
+    ;                 Utility.WaitMenuMode(delay)
+    ;                 otherContainer.AddItem(itemRef)
+    ;             Else 
+    ;                 ref.RemoveItem(Items[i], ref.GetItemCount(Items[i]), abSilent, otherContainer)
+    ;                 Utility.WaitMenuMode(delay)
+    ;             Endif
+    ;         Endif
+    ;         i += 1
+    ;     EndWhile
+    ; Else 
+    ;     while i < L 
+    ;         if Items[i]
+    ;             ObjectReference itemRef = Items[i] as objectReference 
+    ;             if itemRef 
+    ;                 itemRef.moveTo(ref, 0.0, 0.0, -8000.0) ;remove itemRef from ref inventory 
+    ;                 itemRef.disable()
+    ;                 itemRef.Delete()
+    ;                 Utility.WaitMenuMode(delay)
+    ;             Else 
+    ;                 ref.RemoveItem(Items[i], ref.GetItemCount(Items[i]), abSilent)
+    ;                 Utility.WaitMenuMode(delay)
+    ;             Endif
+    ;         Endif
+    ;         i += 1
+    ;     EndWhile
+    ; Endif
+
+    Form[] Items = Ref.GetContainerForms()
     int L = Items.length 
     int i = 0 
 
@@ -524,8 +562,9 @@ EndFunction
 ;Returns true if the Mod has at least 1 form of type
 ;Requires papyrus extender and skse
 Bool Function ModHasFormType(String modName, int type) global
-    Form[] akForms = po3_skseFunctions.GetAllFormsInMod(ModName, type)
-    return (akForms.length > 0)
+    ; Form[] akForms = po3_skseFunctions.GetAllFormsInMod(ModName, type)
+    ; return (akForms.length > 0)
+    return false
 EndFunction
 
 ;Like HasKeywordString but returns true if multiple esp's have keyWords with the same name added.
@@ -1113,12 +1152,14 @@ EndFunction
 String Function JoinStringArray(String[] akArray, String Divider = "||", Bool IgnoreDuplicates = false) Global
     String ReturnString 
     Int I = 0 
-    Int L = akArray.Length 
+    Int L = akArray.Length - 1
     If IgnoreDuplicates == False
         While I < L 
             ReturnString += (akArray[I] + Divider)
             I += 1 
         EndWhile
+
+        ReturnString += akArray[L]
     Else 
         ReturnString += (akArray[I] + Divider)
         I += 1
@@ -1128,6 +1169,10 @@ String Function JoinStringArray(String[] akArray, String Divider = "||", Bool Ig
             Endif
             I += 1 
         EndWhile
+
+        If akArray.rFind(akArray[L], (L - 1)) == -1
+            ReturnString += akArray[L]
+        Endif
     Endif
     Return ReturnString
 EndFunction
@@ -5040,6 +5085,17 @@ String Function StringReplace(String TargetStr, String SearchStr, String Replace
     Return TargetStr
 EndFunction
 
+String[] Function StringReplaceInArray(String[] arr, String SearchStr, String ReplaceStr, Int Count = 0, Int StartIndex = 0) Global
+	String[] returnArr = Utility.CreateStringArray(arr.Length)
+	int i = 0 
+	while i < arr.Length 
+		returnArr[i] = StringReplace(arr[i], SearchStr, ReplaceStr, count, StartIndex)
+		i += 1
+	EndWhile
+	
+	return returnArr
+EndFunction
+
 ;replace instances of the searchStr in the TargetStr with the array args sequentially, forwards or backwards. 
 ;Example: 
 ;TargetStr = "{}: armor = {}" 
@@ -5110,11 +5166,9 @@ int function StringRFind(string s, string toFind) Global
     int sLength = stringUtil.GetLength(s)
     int i = stringUtil.find(s, toFind)
     while i != -1 
-        if i != -1 
-            iReturn = i 
-            i += sLength
-            i = stringUtil.find(s, toFind, i)
-        Endif
+		iReturn = i 
+		i += sLength
+		i = stringUtil.find(s, toFind, i)
     EndWhile
 
     return iReturn
